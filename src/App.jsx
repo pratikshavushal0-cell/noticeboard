@@ -1,59 +1,111 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import {
+  onAuthStateChanged,
+  signInWithEmailAndPassword,
+  signOut,
+} from 'firebase/auth'
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+} from 'firebase/firestore'
+import { auth, db } from './firebase'
 import './App.css'
 
 const LOGO_URL = 'https://www.academiacollege.edu.np/img/Logo/academiacollege_logo.png'
 const FOOTER_LOGO_URL = 'https://www.academiacollege.edu.np/img/logo.png'
 
-const demoNotices = [
-  {
-    id: 1,
-    title: 'Welcome to the New Academic Session',
-    category: 'Academic',
-    date: 'Demo Notice',
-    shortDescription: 'Important information for students about the new academic session.',
-    description:
-      'Welcome to Academia International College. Students are requested to stay updated with academic announcements, class schedules and other important information through this digital notice board. Please contact the college administration if you need further information.',
-  },
-  {
-    id: 2,
-    title: 'Examination Notice',
-    category: 'Examination',
-    date: 'Demo Notice',
-    shortDescription: 'Students are advised to check examination-related announcements.',
-    description:
-      'This is a sample examination notice for demonstration purposes. Students should regularly check official college announcements for examination routines, instructions and updates. The details of actual examinations should be confirmed through the college administration.',
-  },
-  {
-    id: 3,
-    title: 'Upcoming College Events',
-    category: 'Events',
-    date: 'Demo Notice',
-    shortDescription: 'Stay informed about upcoming activities and college events.',
-    description:
-      'This sample notice demonstrates how event information can be displayed. Event announcements may include the event name, date, venue and participation details. Please refer to official college announcements for confirmed event information.',
-  },
+const CATEGORIES = [
+  'Academic',
+  'Examination',
+  'Events',
+  'Holidays',
+  'Admissions',
+  'General',
 ]
 
+const emptyForm = {
+  title: '',
+  category: 'General',
+  shortDescription: '',
+  description: '',
+}
+
+function formatDate(notice) {
+  if (notice.createdAt && notice.createdAt.toDate) {
+    return notice.createdAt.toDate().toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  }
+  return 'Just now'
+}
+
 function App() {
+  // which page is showing: 'home' | 'login' | 'admin'
+  const [view, setView] = useState('home')
+
+  // public site
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('All')
   const [selectedNotice, setSelectedNotice] = useState(null)
+  const [notices, setNotices] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
 
-  const categories = [
-    'All',
-    'Academic',
-    'Examination',
-    'Events',
-    'Holidays',
-    'Admissions',
-    'General',
-  ]
+  // admin
+  const [user, setUser] = useState(null)
+  const [authReady, setAuthReady] = useState(false)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [loginError, setLoginError] = useState('')
+  const [loggingIn, setLoggingIn] = useState(false)
+  const [form, setForm] = useState(emptyForm)
+  const [saving, setSaving] = useState(false)
+  const [adminMessage, setAdminMessage] = useState('')
+  const [adminError, setAdminError] = useState('')
 
-  const filteredNotices = demoNotices.filter((notice) => {
+  // watch login state
+  useEffect(() => {
+    const stop = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser)
+      setAuthReady(true)
+    })
+    return stop
+  }, [])
+
+  // live notices from the database
+  useEffect(() => {
+    const q = query(collection(db, 'notices'), orderBy('createdAt', 'desc'))
+    const stop = onSnapshot(
+      q,
+      (snapshot) => {
+        setNotices(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })))
+        setLoading(false)
+        setLoadError('')
+      },
+      () => {
+        setLoading(false)
+        setLoadError('Could not load notices. Please try again later.')
+      }
+    )
+    return stop
+  }, [])
+
+  const filterCategories = ['All', ...CATEGORIES]
+
+  const filteredNotices = notices.filter((notice) => {
+    const text = search.toLowerCase()
     const matchesSearch =
-      notice.title.toLowerCase().includes(search.toLowerCase()) ||
-      notice.shortDescription.toLowerCase().includes(search.toLowerCase()) ||
-      notice.description.toLowerCase().includes(search.toLowerCase())
+      (notice.title || '').toLowerCase().includes(text) ||
+      (notice.shortDescription || '').toLowerCase().includes(text) ||
+      (notice.description || '').toLowerCase().includes(text)
 
     const matchesCategory =
       category === 'All' || notice.category === category
@@ -61,10 +113,87 @@ function App() {
     return matchesSearch && matchesCategory
   })
 
+  function openAdmin() {
+    setLoginError('')
+    setAdminMessage('')
+    setAdminError('')
+    setView(user ? 'admin' : 'login')
+    window.scrollTo(0, 0)
+  }
+
+  function goHome() {
+    setView('home')
+    window.scrollTo(0, 0)
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault()
+    setLoginError('')
+    setLoggingIn(true)
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), password)
+      setPassword('')
+      setView('admin')
+    } catch {
+      setLoginError('Wrong email or password. Please try again.')
+    }
+    setLoggingIn(false)
+  }
+
+  async function handleLogout() {
+    await signOut(auth)
+    setView('home')
+    window.scrollTo(0, 0)
+  }
+
+  function updateForm(field, value) {
+    setForm((current) => ({ ...current, [field]: value }))
+  }
+
+  async function handleAddNotice(e) {
+    e.preventDefault()
+    setAdminMessage('')
+    setAdminError('')
+
+    if (!form.title.trim() || !form.shortDescription.trim() || !form.description.trim()) {
+      setAdminError('Please fill in the title, summary and full details.')
+      return
+    }
+
+    setSaving(true)
+    try {
+      await addDoc(collection(db, 'notices'), {
+        title: form.title.trim(),
+        category: form.category,
+        shortDescription: form.shortDescription.trim(),
+        description: form.description.trim(),
+        createdAt: serverTimestamp(),
+      })
+      setForm(emptyForm)
+      setAdminMessage('Notice published. It is now live on the website.')
+    } catch {
+      setAdminError('Could not publish the notice. Check that you are logged in as the admin.')
+    }
+    setSaving(false)
+  }
+
+  async function handleDelete(notice) {
+    const sure = window.confirm('Delete "' + notice.title + '"? This cannot be undone.')
+    if (!sure) return
+    setAdminMessage('')
+    setAdminError('')
+    try {
+      await deleteDoc(doc(db, 'notices', notice.id))
+      setAdminMessage('Notice deleted.')
+    } catch {
+      setAdminError('Could not delete the notice.')
+    }
+  }
+
   return (
     <div className="app">
       <nav className="navbar">
-        <div className="brand">
+        <div className="brand" onClick={goHome} style={{ cursor: 'pointer' }}>
           <img
             src={LOGO_URL}
             alt="Academia International College logo"
@@ -80,96 +209,274 @@ function App() {
         </div>
 
         <div className="nav-links">
-          <a href="#home">Home</a>
-          <a href="#notices">All Notices</a>
-          <a href="#about">About</a>
-          <a href="#contact">Contact</a>
-          <button className="login-btn" onClick={() => alert('Admin login will be added in the next step.')}>
-            Admin Login
-          </button>
+          {view === 'home' ? (
+            <>
+              <a href="#home">Home</a>
+              <a href="#notices">All Notices</a>
+              <a href="#about">About</a>
+              <a href="#contact">Contact</a>
+            </>
+          ) : (
+            <button className="nav-text-btn" onClick={goHome}>
+              ← Back to website
+            </button>
+          )}
+
+          {user ? (
+            <>
+              {view !== 'admin' && (
+                <button className="login-btn" onClick={openAdmin}>
+                  Dashboard
+                </button>
+              )}
+              <button className="login-btn" onClick={handleLogout}>
+                Log out
+              </button>
+            </>
+          ) : (
+            view !== 'login' && (
+              <button className="login-btn" onClick={openAdmin}>
+                Admin Login
+              </button>
+            )
+          )}
         </div>
       </nav>
 
-      <header className="hero" id="home">
-        <p className="hero-label">ACADEMIA INTERNATIONAL COLLEGE</p>
-        <h1>Academia Digital Notice Board</h1>
-        <p>
-          Stay informed. Stay connected. Never miss an important college update.
-        </p>
-        <a href="#notices" className="hero-button">
-          Explore Latest Notices
-        </a>
-      </header>
+      {view === 'home' && (
+        <>
+          <header className="hero" id="home">
+            <p className="hero-label">ACADEMIA INTERNATIONAL COLLEGE</p>
+            <h1>Academia Digital Notice Board</h1>
+            <p>
+              Stay informed. Stay connected. Never miss an important college update.
+            </p>
+            <a href="#notices" className="hero-button">
+              Explore Latest Notices
+            </a>
+          </header>
 
-      <main>
-        <section className="notice-section" id="notices">
-          <div className="section-heading">
-            <p className="section-label">STAY UPDATED</p>
-            <h2>Latest Notices</h2>
-            <p>Find the latest announcements and updates from the college.</p>
-          </div>
+          <main>
+            <section className="notice-section" id="notices">
+              <div className="section-heading">
+                <p className="section-label">STAY UPDATED</p>
+                <h2>Latest Notices</h2>
+                <p>Find the latest announcements and updates from the college.</p>
+              </div>
 
-          <div className="filters">
-            <input
-              type="text"
-              placeholder="Search notices..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+              <div className="filters">
+                <input
+                  type="text"
+                  placeholder="Search notices..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
 
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              {categories.map((item) => (
-                <option key={item} value={item}>
-                  {item === 'All' ? 'All Categories' : item}
-                </option>
-              ))}
-            </select>
-          </div>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value)}
+                >
+                  {filterCategories.map((item) => (
+                    <option key={item} value={item}>
+                      {item === 'All' ? 'All Categories' : item}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <p className="demo-label">DEMO NOTICES — SAMPLE DATA</p>
+              <p className="demo-label">STUDENT PROJECT — NOT AN OFFICIAL COLLEGE NOTICE SERVICE</p>
 
-          <div className="notice-grid">
-            {filteredNotices.length > 0 ? (
-              filteredNotices.map((notice) => (
-                <article className="notice-card" key={notice.id}>
-                  <span className="notice-category">{notice.category}</span>
-                  <p className="notice-date">{notice.date}</p>
-                  <h3>{notice.title}</h3>
-                  <p>{notice.shortDescription}</p>
+              <div className="notice-grid">
+                {loading && <p className="no-results">Loading notices...</p>}
 
-                  <button
-                    className="read-more"
-                    onClick={() => setSelectedNotice(notice)}
-                  >
-                    Read More →
-                  </button>
-                </article>
-              ))
-            ) : (
-              <p className="no-results">
-                No notices found. Try another search or category.
+                {!loading && loadError && (
+                  <p className="no-results">{loadError}</p>
+                )}
+
+                {!loading && !loadError && filteredNotices.length > 0 &&
+                  filteredNotices.map((notice) => (
+                    <article className="notice-card" key={notice.id}>
+                      <span className="notice-category">{notice.category}</span>
+                      <p className="notice-date">{formatDate(notice)}</p>
+                      <h3>{notice.title}</h3>
+                      <p>{notice.shortDescription}</p>
+
+                      <button
+                        className="read-more"
+                        onClick={() => setSelectedNotice(notice)}
+                      >
+                        Read More →
+                      </button>
+                    </article>
+                  ))}
+
+                {!loading && !loadError && filteredNotices.length === 0 && (
+                  <p className="no-results">
+                    {notices.length === 0
+                      ? 'No notices have been published yet.'
+                      : 'No notices found. Try another search or category.'}
+                  </p>
+                )}
+              </div>
+            </section>
+
+            <section className="about-section" id="about">
+              <p className="section-label">ABOUT THE PROJECT</p>
+              <h2>About Academia Digital Notice Board</h2>
+              <p>
+                The Academia Digital Notice Board is a student project designed
+                to make college announcements easier to access. It provides a
+                central place where students can view and search important notices.
               </p>
-            )}
-          </div>
-        </section>
+              <p>
+                This is a student-developed demonstration project and is not an
+                official college-operated notice service.
+              </p>
+            </section>
+          </main>
+        </>
+      )}
 
-        <section className="about-section" id="about">
-          <p className="section-label">ABOUT THE PROJECT</p>
-          <h2>About Academia Digital Notice Board</h2>
-          <p>
-            The Academia Digital Notice Board is a student project designed
-            to make college announcements easier to access. It provides a
-            central place where students can view and search important notices.
-          </p>
-          <p>
-            This is a student-developed demonstration project and is not an
-            official college-operated notice service.
-          </p>
-        </section>
-      </main>
+      {view === 'login' && (
+        <main className="admin-page">
+          <div className="admin-card login-card">
+            <h2>Admin Login</h2>
+            <p className="admin-help">
+              Only the website admin can log in here.
+            </p>
+
+            <form onSubmit={handleLogin} className="admin-form">
+              <label htmlFor="admin-email">Email</label>
+              <input
+                id="admin-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete="username"
+                required
+              />
+
+              <label htmlFor="admin-password">Password</label>
+              <input
+                id="admin-password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+              />
+
+              {loginError && <p className="form-error">{loginError}</p>}
+
+              <button className="btn-primary" type="submit" disabled={loggingIn}>
+                {loggingIn ? 'Logging in...' : 'Log in'}
+              </button>
+            </form>
+          </div>
+        </main>
+      )}
+
+      {view === 'admin' && (
+        <main className="admin-page">
+          {!authReady ? (
+            <p className="no-results">Checking login...</p>
+          ) : !user ? (
+            <div className="admin-card login-card">
+              <h2>Please log in</h2>
+              <p className="admin-help">You need to log in to see the dashboard.</p>
+              <button className="btn-primary" onClick={() => setView('login')}>
+                Go to login
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="admin-head">
+                <div>
+                  <h2>Admin Dashboard</h2>
+                  <p className="admin-help">Logged in as {user.email}</p>
+                </div>
+              </div>
+
+              <div className="admin-card">
+                <h3>Publish a new notice</h3>
+
+                <form onSubmit={handleAddNotice} className="admin-form">
+                  <label htmlFor="n-title">Title</label>
+                  <input
+                    id="n-title"
+                    type="text"
+                    value={form.title}
+                    onChange={(e) => updateForm('title', e.target.value)}
+                  />
+
+                  <label htmlFor="n-category">Category</label>
+                  <select
+                    id="n-category"
+                    value={form.category}
+                    onChange={(e) => updateForm('category', e.target.value)}
+                  >
+                    {CATEGORIES.map((item) => (
+                      <option key={item} value={item}>
+                        {item}
+                      </option>
+                    ))}
+                  </select>
+
+                  <label htmlFor="n-short">Short summary (shown on the card)</label>
+                  <input
+                    id="n-short"
+                    type="text"
+                    value={form.shortDescription}
+                    onChange={(e) => updateForm('shortDescription', e.target.value)}
+                  />
+
+                  <label htmlFor="n-full">Full details (shown in the popup)</label>
+                  <textarea
+                    id="n-full"
+                    rows="6"
+                    value={form.description}
+                    onChange={(e) => updateForm('description', e.target.value)}
+                  />
+
+                  {adminError && <p className="form-error">{adminError}</p>}
+                  {adminMessage && <p className="form-success">{adminMessage}</p>}
+
+                  <button className="btn-primary" type="submit" disabled={saving}>
+                    {saving ? 'Publishing...' : 'Publish notice'}
+                  </button>
+                </form>
+              </div>
+
+              <div className="admin-card">
+                <h3>Published notices ({notices.length})</h3>
+
+                {notices.length === 0 ? (
+                  <p className="admin-help">Nothing published yet.</p>
+                ) : (
+                  <ul className="admin-list">
+                    {notices.map((notice) => (
+                      <li key={notice.id}>
+                        <div>
+                          <strong>{notice.title}</strong>
+                          <span>
+                            {notice.category} · {formatDate(notice)}
+                          </span>
+                        </div>
+                        <button
+                          className="btn-danger"
+                          onClick={() => handleDelete(notice)}
+                        >
+                          Delete
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </>
+          )}
+        </main>
+      )}
 
       <footer id="contact">
         <img
@@ -218,9 +525,9 @@ function App() {
             <span className="notice-category">
               {selectedNotice.category}
             </span>
-            <p className="notice-date">{selectedNotice.date}</p>
+            <p className="notice-date">{formatDate(selectedNotice)}</p>
             <h2>{selectedNotice.title}</h2>
-            <p>{selectedNotice.description}</p>
+            <p style={{ whiteSpace: 'pre-line' }}>{selectedNotice.description}</p>
 
             <button
               className="read-more"
