@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth'
@@ -9,16 +11,25 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
+  setDoc,
+  updateDoc,
 } from 'firebase/firestore'
 import { auth, db } from './firebase'
 import './App.css'
 
-const LOGO_URL = 'https://www.academiacollege.edu.np/img/Logo/academiacollege_logo.png'
-const FOOTER_LOGO_URL = 'https://www.academiacollege.edu.np/img/logo.png'
+// The admin emails. They must be the SAME emails written in your Firestore rules.
+const ADMIN_EMAILS = [
+  'pratikshavushal69@gmail.com',
+  'pratikshavushal0@gmail.com',
+]
+
+const LOGO_URL = '/logo.png'
+const FOOTER_LOGO_URL = '/footer-logo.png'
 
 const CATEGORIES = [
   'Academic',
@@ -36,22 +47,73 @@ const emptyForm = {
   description: '',
 }
 
-function formatDate(notice) {
-  if (notice.createdAt && notice.createdAt.toDate) {
-    return notice.createdAt.toDate().toLocaleDateString('en-GB', {
+function formatDate(value, withTime) {
+  if (value && value.toDate) {
+    const date = value.toDate()
+    if (withTime) {
+      return date.toLocaleString('en-GB', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    }
+    return date.toLocaleDateString('en-GB', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
     })
   }
-  return 'Just now'
+  return '—'
+}
+
+function authMessage(err) {
+  const code = (err && err.code) || ''
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Wrong email or password. Please try again.'
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.'
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Please log in instead.'
+    case 'auth/weak-password':
+      return 'Password is too weak. Use at least 6 characters.'
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a few minutes and try again.'
+    case 'auth/network-request-failed':
+      return 'Network problem. Check your internet connection and try again.'
+    case 'auth/unauthorized-domain':
+      return 'This website address is not allowed in Firebase yet (Authentication → Settings → Authorized domains).'
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not turned on in Firebase.'
+    default:
+      return 'Something went wrong (' + (code || 'unknown error') + ').'
+  }
 }
 
 function App() {
-  // which page is showing: 'home' | 'login' | 'admin'
-  const [view, setView] = useState('home')
+  // ----- login state -----
+  const [user, setUser] = useState(null)
+  const [authReady, setAuthReady] = useState(false)
+  const [profile, setProfile] = useState(null)
+  const [profileReady, setProfileReady] = useState(false)
+  const signingUp = useRef(false)
 
-  // public site
+  // ----- login / signup form -----
+  const [mode, setMode] = useState('login') // 'login' | 'signup' | 'reset'
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [agree, setAgree] = useState(false)
+  const [authError, setAuthError] = useState('')
+  const [authInfo, setAuthInfo] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  // ----- website -----
+  const [view, setView] = useState('home') // 'home' | 'admin'
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('All')
   const [selectedNotice, setSelectedNotice] = useState(null)
@@ -59,29 +121,93 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
 
-  // admin
-  const [user, setUser] = useState(null)
-  const [authReady, setAuthReady] = useState(false)
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [loginError, setLoginError] = useState('')
-  const [loggingIn, setLoggingIn] = useState(false)
+  // ----- admin -----
+  const [adminTab, setAdminTab] = useState('notices') // 'notices' | 'users'
   const [form, setForm] = useState(emptyForm)
   const [saving, setSaving] = useState(false)
   const [adminMessage, setAdminMessage] = useState('')
   const [adminError, setAdminError] = useState('')
+  const [users, setUsers] = useState([])
+  const [usersError, setUsersError] = useState('')
 
-  // watch login state
+  const isAdmin = !!user && ADMIN_EMAILS.includes((user.email || '').toLowerCase())
+  const blocked = !!(profile && profile.blocked)
+
+  // 1. watch who is logged in
   useEffect(() => {
     const stop = onAuthStateChanged(auth, (currentUser) => {
       setUser(currentUser)
       setAuthReady(true)
+      if (!currentUser) {
+        setView('home')
+        setAdminTab('notices')
+      }
     })
     return stop
   }, [])
 
-  // live notices from the database
+  // 2. make sure the person has a record in the database, and watch it
   useEffect(() => {
+    if (!user) {
+      setProfile(null)
+      setProfileReady(false)
+      return undefined
+    }
+
+    let cancelled = false
+    let stopWatching = () => {}
+    const ref = doc(db, 'users', user.uid)
+
+    async function start() {
+      if (!signingUp.current) {
+        try {
+          const snap = await getDoc(ref)
+          if (snap.exists()) {
+            await updateDoc(ref, { lastLogin: serverTimestamp() })
+          } else {
+            await setDoc(ref, {
+              name: user.displayName || '',
+              email: user.email || '',
+              createdAt: serverTimestamp(),
+              lastLogin: serverTimestamp(),
+            })
+          }
+        } catch (err) {
+          console.error('Profile error:', err)
+        }
+      }
+
+      if (cancelled) return
+
+      stopWatching = onSnapshot(
+        ref,
+        (snap) => {
+          setProfile(snap.exists() ? snap.data() : {})
+          setProfileReady(true)
+        },
+        () => {
+          setProfile({})
+          setProfileReady(true)
+        }
+      )
+    }
+
+    start()
+
+    return () => {
+      cancelled = true
+      stopWatching()
+    }
+  }, [user])
+
+  // 3. notices (only for logged-in people who are not blocked)
+  useEffect(() => {
+    if (!user || !profileReady || blocked) {
+      setNotices([])
+      return undefined
+    }
+
+    setLoading(true)
     const q = query(collection(db, 'notices'), orderBy('createdAt', 'desc'))
     const stop = onSnapshot(
       q,
@@ -96,81 +222,99 @@ function App() {
       }
     )
     return stop
-  }, [])
+  }, [user, profileReady, blocked])
 
-  const filterCategories = ['All', ...CATEGORIES]
-
-  const filteredNotices = notices.filter((notice) => {
-    const text = search.toLowerCase()
-    const matchesSearch =
-      (notice.title || '').toLowerCase().includes(text) ||
-      (notice.shortDescription || '').toLowerCase().includes(text) ||
-      (notice.description || '').toLowerCase().includes(text)
-
-    const matchesCategory =
-      category === 'All' || notice.category === category
-
-    return matchesSearch && matchesCategory
-  })
-
-  function openAdmin() {
-    setLoginError('')
-    setAdminMessage('')
-    setAdminError('')
-    setView(user ? 'admin' : 'login')
-    window.scrollTo(0, 0)
-  }
-
-  function goHome() {
-    setView('home')
-    window.scrollTo(0, 0)
-  }
-
-  async function handleLogin(e) {
-    e.preventDefault()
-    setLoginError('')
-    setLoggingIn(true)
-    try {
-      await signInWithEmailAndPassword(auth, email.trim(), password)
-      setPassword('')
-      setView('admin')
-    } catch (err) {
-      const code = (err && err.code) || ''
-      console.error('Login error:', code, err)
-
-      if (code === 'auth/unauthorized-domain') {
-        setLoginError(
-          'This website address is not allowed in Firebase yet. Add it under Authentication → Settings → Authorized domains.'
-        )
-      } else if (code === 'auth/operation-not-allowed') {
-        setLoginError(
-          'Email/Password login is not turned on in Firebase (Authentication → Sign-in method).'
-        )
-      } else if (code === 'auth/invalid-api-key' || code === 'auth/api-key-not-valid.-please-pass-a-valid-api-key.') {
-        setLoginError('The Firebase settings in firebase.js are wrong. Check the apiKey.')
-      } else if (code === 'auth/network-request-failed') {
-        setLoginError('Network problem. Check your internet connection and try again.')
-      } else if (code === 'auth/too-many-requests') {
-        setLoginError('Too many attempts. Wait a few minutes and try again.')
-      } else if (
-        code === 'auth/invalid-credential' ||
-        code === 'auth/wrong-password' ||
-        code === 'auth/user-not-found' ||
-        code === 'auth/invalid-email'
-      ) {
-        setLoginError('Wrong email or password. Please try again.')
-      } else {
-        setLoginError('Login failed (' + (code || 'unknown error') + ').')
-      }
+  // 4. registered users (admin only)
+  useEffect(() => {
+    if (!isAdmin) {
+      setUsers([])
+      return undefined
     }
-    setLoggingIn(false)
+
+    const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'))
+    const stop = onSnapshot(
+      q,
+      (snapshot) => {
+        setUsers(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })))
+        setUsersError('')
+      },
+      () => setUsersError('Could not load the user list.')
+    )
+    return stop
+  }, [isAdmin])
+
+  // ---------- login / signup ----------
+
+  function switchMode(next) {
+    setMode(next)
+    setAuthError('')
+    setAuthInfo('')
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault()
+    setAuthError('')
+    setAuthInfo('')
+    const cleanEmail = email.trim().toLowerCase()
+
+    if (mode === 'reset') {
+      setBusy(true)
+      try {
+        await sendPasswordResetEmail(auth, cleanEmail)
+        setAuthInfo('If this email has an account, a password reset link has been sent.')
+      } catch (err) {
+        setAuthError(authMessage(err))
+      }
+      setBusy(false)
+      return
+    }
+
+    if (mode === 'signup') {
+      if (!name.trim()) {
+        setAuthError('Please enter your name.')
+        return
+      }
+      if (!agree) {
+        setAuthError('Please tick the box to agree before creating an account.')
+        return
+      }
+
+      setBusy(true)
+      signingUp.current = true
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password)
+        await setDoc(doc(db, 'users', cred.user.uid), {
+          name: name.trim(),
+          email: cleanEmail,
+          createdAt: serverTimestamp(),
+          lastLogin: serverTimestamp(),
+        })
+        setPassword('')
+      } catch (err) {
+        setAuthError(authMessage(err))
+      }
+      signingUp.current = false
+      setBusy(false)
+      return
+    }
+
+    setBusy(true)
+    try {
+      await signInWithEmailAndPassword(auth, cleanEmail, password)
+      setPassword('')
+    } catch (err) {
+      console.error('Login error:', err)
+      setAuthError(authMessage(err))
+    }
+    setBusy(false)
   }
 
   async function handleLogout() {
     await signOut(auth)
-    setView('home')
     window.scrollTo(0, 0)
   }
+
+  // ---------- admin: notices ----------
 
   function updateForm(field, value) {
     setForm((current) => ({ ...current, [field]: value }))
@@ -196,14 +340,14 @@ function App() {
         createdAt: serverTimestamp(),
       })
       setForm(emptyForm)
-      setAdminMessage('Notice published. It is now live on the website.')
+      setAdminMessage('Notice published. Logged-in students can now see it.')
     } catch {
-      setAdminError('Could not publish the notice. Check that you are logged in as the admin.')
+      setAdminError('Could not publish the notice. Check that your admin email is in the Firestore rules.')
     }
     setSaving(false)
   }
 
-  async function handleDelete(notice) {
+  async function handleDeleteNotice(notice) {
     const sure = window.confirm('Delete "' + notice.title + '"? This cannot be undone.')
     if (!sure) return
     setAdminMessage('')
@@ -216,60 +360,357 @@ function App() {
     }
   }
 
+  // ---------- admin: users ----------
+
+  async function toggleBlock(person) {
+    setAdminMessage('')
+    setAdminError('')
+    const makeBlocked = !person.blocked
+    const sure = window.confirm(
+      makeBlocked
+        ? 'Block ' + person.email + '? They will no longer be able to read the notices.'
+        : 'Unblock ' + person.email + '?'
+    )
+    if (!sure) return
+    try {
+      await updateDoc(doc(db, 'users', person.id), { blocked: makeBlocked })
+      setAdminMessage(makeBlocked ? 'User blocked.' : 'User unblocked.')
+    } catch {
+      setAdminError('Could not change this user.')
+    }
+  }
+
+  async function deleteUserRecord(person) {
+    const sure = window.confirm(
+      'Remove the record of ' +
+        person.email +
+        ' from this list?\n\nTheir login account stays in Firebase (Authentication → Users) until you delete it there. Use Block to stop access.'
+    )
+    if (!sure) return
+    setAdminMessage('')
+    setAdminError('')
+    try {
+      await deleteDoc(doc(db, 'users', person.id))
+      setAdminMessage('User record removed.')
+    } catch {
+      setAdminError('Could not remove this user record.')
+    }
+  }
+
+  function downloadUsersCsv() {
+    const rows = [['Name', 'Email', 'Joined', 'Last login', 'Status']]
+    users.forEach((person) => {
+      rows.push([
+        person.name || '',
+        person.email || '',
+        formatDate(person.createdAt, true),
+        formatDate(person.lastLogin, true),
+        person.blocked ? 'Blocked' : 'Active',
+      ])
+    })
+    const csv = rows
+      .map((row) => row.map((cell) => '"' + String(cell).replace(/"/g, '""') + '"').join(','))
+      .join('\n')
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'registered-users.csv'
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  // ---------- helpers for the page ----------
+
+  const filterCategories = ['All', ...CATEGORIES]
+
+  const filteredNotices = notices.filter((notice) => {
+    const text = search.toLowerCase()
+    const matchesSearch =
+      (notice.title || '').toLowerCase().includes(text) ||
+      (notice.shortDescription || '').toLowerCase().includes(text) ||
+      (notice.description || '').toLowerCase().includes(text)
+
+    const matchesCategory =
+      category === 'All' || notice.category === category
+
+    return matchesSearch && matchesCategory
+  })
+
+  const brand = (
+    <div
+      className="brand"
+      onClick={() => {
+        setView('home')
+        window.scrollTo(0, 0)
+      }}
+      style={{ cursor: 'pointer' }}
+    >
+      <img
+        src={LOGO_URL}
+        alt="Academia International College logo"
+        style={{ height: '48px', width: 'auto', display: 'block' }}
+        onError={(e) => {
+          e.currentTarget.style.display = 'none'
+        }}
+      />
+      <div>
+        <h3>Academia</h3>
+        <p>International College</p>
+      </div>
+    </div>
+  )
+
+  const footer = (
+    <footer id="contact">
+      <img
+        src={FOOTER_LOGO_URL}
+        alt="Academia International College logo"
+        style={{
+          height: '52px',
+          width: 'auto',
+          display: 'block',
+          marginBottom: '16px',
+          background: '#fff',
+          padding: '8px 12px',
+          borderRadius: '10px',
+        }}
+        onError={(e) => {
+          e.currentTarget.style.display = 'none'
+        }}
+      />
+      <h3>Academia International College</h3>
+      <p>Gwarko Chowk, Lalitpur-7, Nepal</p>
+      <p>Website: www.academiacollege.edu.np</p>
+      <p>Email: mail@academiacollege.edu.np</p>
+      <p>Phone: 01-5425393 / 5443037</p>
+      <p className="copyright">
+        © 2026 Academia Digital Notice Board — Student Project
+      </p>
+    </footer>
+  )
+
+  // ---------- screen 1: still checking login ----------
+
+  if (!authReady) {
+    return <div className="splash">Loading...</div>
+  }
+
+  // ---------- screen 2: not logged in -> login / signup ----------
+
+  if (!user) {
+    return (
+      <div className="app">
+        <nav className="navbar">{brand}</nav>
+
+        <main className="auth-page">
+          <div className="auth-intro">
+            <p className="hero-label">MEMBERS ONLY</p>
+            <h1>Academia Digital Notice Board</h1>
+            <p>Log in or create an account to read the college notices.</p>
+          </div>
+
+          <div className="admin-card auth-card">
+            {mode !== 'reset' && (
+              <div className="auth-tabs">
+                <button
+                  type="button"
+                  className={mode === 'login' ? 'tab-btn active' : 'tab-btn'}
+                  onClick={() => switchMode('login')}
+                >
+                  Log in
+                </button>
+                <button
+                  type="button"
+                  className={mode === 'signup' ? 'tab-btn active' : 'tab-btn'}
+                  onClick={() => switchMode('signup')}
+                >
+                  Create account
+                </button>
+              </div>
+            )}
+
+            {mode === 'reset' && (
+              <>
+                <h2>Reset password</h2>
+                <p className="admin-help">
+                  Enter your email and we will send you a link to choose a new password.
+                </p>
+              </>
+            )}
+
+            <form onSubmit={handleAuthSubmit} className="admin-form">
+              {mode === 'signup' && (
+                <>
+                  <label htmlFor="a-name">Full name</label>
+                  <input
+                    id="a-name"
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    autoComplete="name"
+                  />
+                </>
+              )}
+
+              <label htmlFor="a-email">Email</label>
+              <input
+                id="a-email"
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                autoComplete="username"
+                required
+              />
+
+              {mode !== 'reset' && (
+                <>
+                  <label htmlFor="a-password">Password</label>
+                  <input
+                    id="a-password"
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                    minLength={6}
+                    required
+                  />
+                </>
+              )}
+
+              {mode === 'signup' && (
+                <label className="check-row" htmlFor="a-agree">
+                  <input
+                    id="a-agree"
+                    type="checkbox"
+                    checked={agree}
+                    onChange={(e) => setAgree(e.target.checked)}
+                  />
+                  <span>
+                    I understand that my name and email address will be stored and can be
+                    seen by the website admin.
+                  </span>
+                </label>
+              )}
+
+              {authError && <p className="form-error">{authError}</p>}
+              {authInfo && <p className="form-success">{authInfo}</p>}
+
+              <button className="btn-primary" type="submit" disabled={busy}>
+                {busy
+                  ? 'Please wait...'
+                  : mode === 'login'
+                    ? 'Log in'
+                    : mode === 'signup'
+                      ? 'Create account'
+                      : 'Send reset link'}
+              </button>
+            </form>
+
+            <div className="auth-links">
+              {mode === 'login' && (
+                <button type="button" className="auth-link" onClick={() => switchMode('reset')}>
+                  Forgot password?
+                </button>
+              )}
+              {mode === 'reset' && (
+                <button type="button" className="auth-link" onClick={() => switchMode('login')}>
+                  ← Back to log in
+                </button>
+              )}
+            </div>
+          </div>
+        </main>
+
+        {footer}
+      </div>
+    )
+  }
+
+  // ---------- screen 3: logged in, waiting for the account record ----------
+
+  if (!profileReady) {
+    return <div className="splash">Loading your account...</div>
+  }
+
+  // ---------- screen 4: blocked by the admin ----------
+
+  if (blocked && !isAdmin) {
+    return (
+      <div className="app">
+        <nav className="navbar">
+          {brand}
+          <div className="nav-links">
+            <button className="login-btn" onClick={handleLogout}>
+              Log out
+            </button>
+          </div>
+        </nav>
+
+        <main className="admin-page">
+          <div className="admin-card login-card">
+            <h2>Access disabled</h2>
+            <p className="admin-help">
+              The website admin has turned off access for this account. Please contact the
+              college administration if you think this is a mistake.
+            </p>
+          </div>
+        </main>
+
+        {footer}
+      </div>
+    )
+  }
+
+  // ---------- screen 5: the website (and the admin dashboard) ----------
+
+  const showAdmin = view === 'admin' && isAdmin
+  const displayName = (profile && profile.name) || user.displayName || user.email
+
   return (
     <div className="app">
       <nav className="navbar">
-        <div className="brand" onClick={goHome} style={{ cursor: 'pointer' }}>
-          <img
-            src={LOGO_URL}
-            alt="Academia International College logo"
-            style={{ height: '48px', width: 'auto', display: 'block' }}
-            onError={(e) => {
-              e.currentTarget.style.display = 'none'
-            }}
-          />
-          <div>
-            <h3>Academia</h3>
-            <p>International College</p>
-          </div>
-        </div>
+        {brand}
 
         <div className="nav-links">
-          {view === 'home' ? (
+          {!showAdmin && (
             <>
               <a href="#home">Home</a>
               <a href="#notices">All Notices</a>
               <a href="#about">About</a>
               <a href="#contact">Contact</a>
             </>
-          ) : (
-            <button className="nav-text-btn" onClick={goHome}>
+          )}
+
+          {showAdmin && (
+            <button className="nav-text-btn" onClick={() => setView('home')}>
               ← Back to website
             </button>
           )}
 
-          {user ? (
-            <>
-              {view !== 'admin' && (
-                <button className="login-btn" onClick={openAdmin}>
-                  Dashboard
-                </button>
-              )}
-              <button className="login-btn" onClick={handleLogout}>
-                Log out
-              </button>
-            </>
-          ) : (
-            view !== 'login' && (
-              <button className="login-btn" onClick={openAdmin}>
-                Admin Login
-              </button>
-            )
+          <span className="greeting">Hi, {displayName}</span>
+
+          {isAdmin && !showAdmin && (
+            <button
+              className="login-btn"
+              onClick={() => {
+                setAdminMessage('')
+                setAdminError('')
+                setView('admin')
+                window.scrollTo(0, 0)
+              }}
+            >
+              Dashboard
+            </button>
           )}
+
+          <button className="login-btn" onClick={handleLogout}>
+            Log out
+          </button>
         </div>
       </nav>
 
-      {view === 'home' && (
+      {!showAdmin && (
         <>
           <header className="hero" id="home">
             <div className="hero-text">
@@ -320,7 +761,6 @@ function App() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
-
               </div>
 
               <div className="chips">
@@ -354,7 +794,7 @@ function App() {
                       data-category={notice.category}
                     >
                       <span className="notice-category">{notice.category}</span>
-                      <p className="notice-date">{formatDate(notice)}</p>
+                      <p className="notice-date">{formatDate(notice.createdAt)}</p>
                       <h3>{notice.title}</h3>
                       <p>{notice.shortDescription}</p>
 
@@ -394,66 +834,41 @@ function App() {
         </>
       )}
 
-      {view === 'login' && (
+      {showAdmin && (
         <main className="admin-page">
-          <div className="admin-card login-card">
-            <h2>Admin Login</h2>
-            <p className="admin-help">
-              Only the website admin can log in here.
-            </p>
-
-            <form onSubmit={handleLogin} className="admin-form">
-              <label htmlFor="admin-email">Email</label>
-              <input
-                id="admin-email"
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                autoComplete="username"
-                required
-              />
-
-              <label htmlFor="admin-password">Password</label>
-              <input
-                id="admin-password"
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
-
-              {loginError && <p className="form-error">{loginError}</p>}
-
-              <button className="btn-primary" type="submit" disabled={loggingIn}>
-                {loggingIn ? 'Logging in...' : 'Log in'}
-              </button>
-            </form>
+          <div className="admin-head">
+            <h2>Admin Dashboard</h2>
+            <p className="admin-help">Logged in as {user.email}</p>
           </div>
-        </main>
-      )}
 
-      {view === 'admin' && (
-        <main className="admin-page">
-          {!authReady ? (
-            <p className="no-results">Checking login...</p>
-          ) : !user ? (
-            <div className="admin-card login-card">
-              <h2>Please log in</h2>
-              <p className="admin-help">You need to log in to see the dashboard.</p>
-              <button className="btn-primary" onClick={() => setView('login')}>
-                Go to login
-              </button>
-            </div>
-          ) : (
+          <div className="admin-tabs">
+            <button
+              className={adminTab === 'notices' ? 'tab-btn active' : 'tab-btn'}
+              onClick={() => {
+                setAdminTab('notices')
+                setAdminMessage('')
+                setAdminError('')
+              }}
+            >
+              Notices ({notices.length})
+            </button>
+            <button
+              className={adminTab === 'users' ? 'tab-btn active' : 'tab-btn'}
+              onClick={() => {
+                setAdminTab('users')
+                setAdminMessage('')
+                setAdminError('')
+              }}
+            >
+              Registered users ({users.length})
+            </button>
+          </div>
+
+          {adminMessage && <p className="form-success">{adminMessage}</p>}
+          {adminError && <p className="form-error">{adminError}</p>}
+
+          {adminTab === 'notices' && (
             <>
-              <div className="admin-head">
-                <div>
-                  <h2>Admin Dashboard</h2>
-                  <p className="admin-help">Logged in as {user.email}</p>
-                </div>
-              </div>
-
               <div className="admin-card">
                 <h3>Publish a new notice</h3>
 
@@ -495,9 +910,6 @@ function App() {
                     onChange={(e) => updateForm('description', e.target.value)}
                   />
 
-                  {adminError && <p className="form-error">{adminError}</p>}
-                  {adminMessage && <p className="form-success">{adminMessage}</p>}
-
                   <button className="btn-primary" type="submit" disabled={saving}>
                     {saving ? 'Publishing...' : 'Publish notice'}
                   </button>
@@ -516,12 +928,12 @@ function App() {
                         <div>
                           <strong>{notice.title}</strong>
                           <span>
-                            {notice.category} · {formatDate(notice)}
+                            {notice.category} · {formatDate(notice.createdAt)}
                           </span>
                         </div>
                         <button
                           className="btn-danger"
-                          onClick={() => handleDelete(notice)}
+                          onClick={() => handleDeleteNotice(notice)}
                         >
                           Delete
                         </button>
@@ -532,35 +944,80 @@ function App() {
               </div>
             </>
           )}
+
+          {adminTab === 'users' && (
+            <div className="admin-card">
+              <div className="toolbar">
+                <div>
+                  <h3>Registered users ({users.length})</h3>
+                  <p className="admin-help">
+                    Everyone who created an account. Passwords are never visible to anyone,
+                    not even you. This is a security feature.
+                  </p>
+                </div>
+                <button
+                  className="btn-ghost"
+                  onClick={downloadUsersCsv}
+                  disabled={users.length === 0}
+                >
+                  Download list (CSV)
+                </button>
+              </div>
+
+              {usersError && <p className="form-error">{usersError}</p>}
+
+              {users.length === 0 ? (
+                <p className="admin-help">No users yet.</p>
+              ) : (
+                <ul className="admin-list">
+                  {users.map((person) => {
+                    const personIsAdmin = ADMIN_EMAILS.includes(
+                      (person.email || '').toLowerCase()
+                    )
+                    return (
+                      <li key={person.id}>
+                        <div>
+                          <strong>
+                            {person.name || 'No name'}
+                            {personIsAdmin && <em className="badge badge-admin">Admin</em>}
+                            {person.blocked && (
+                              <em className="badge badge-blocked">Blocked</em>
+                            )}
+                          </strong>
+                          <span>{person.email}</span>
+                          <span>
+                            Joined {formatDate(person.createdAt, true)} · Last login{' '}
+                            {formatDate(person.lastLogin, true)}
+                          </span>
+                        </div>
+
+                        {!personIsAdmin && (
+                          <div className="user-actions">
+                            <button
+                              className="btn-small"
+                              onClick={() => toggleBlock(person)}
+                            >
+                              {person.blocked ? 'Unblock' : 'Block'}
+                            </button>
+                            <button
+                              className="btn-danger"
+                              onClick={() => deleteUserRecord(person)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
         </main>
       )}
 
-      <footer id="contact">
-        <img
-          src={FOOTER_LOGO_URL}
-          alt="Academia International College logo"
-          style={{
-            height: '52px',
-            width: 'auto',
-            display: 'block',
-            marginBottom: '16px',
-            background: '#fff',
-            padding: '8px 12px',
-            borderRadius: '10px',
-          }}
-          onError={(e) => {
-            e.currentTarget.style.display = 'none'
-          }}
-        />
-        <h3>Academia International College</h3>
-        <p>Gwarko Chowk, Lalitpur-7, Nepal</p>
-        <p>Website: www.academiacollege.edu.np</p>
-        <p>Email: mail@academiacollege.edu.np</p>
-        <p>Phone: 01-5425393 / 5443037</p>
-        <p className="copyright">
-          © 2026 Academia Digital Notice Board — Student Project
-        </p>
-      </footer>
+      {footer}
 
       {selectedNotice && (
         <div
@@ -583,7 +1040,7 @@ function App() {
             <span className="notice-category">
               {selectedNotice.category}
             </span>
-            <p className="notice-date">{formatDate(selectedNotice)}</p>
+            <p className="notice-date">{formatDate(selectedNotice.createdAt)}</p>
             <h2>{selectedNotice.title}</h2>
             <p style={{ whiteSpace: 'pre-line' }}>{selectedNotice.description}</p>
 
