@@ -134,8 +134,34 @@ function App() {
       await signInWithEmailAndPassword(auth, email.trim(), password)
       setPassword('')
       setView('admin')
-    } catch {
-      setLoginError('Wrong email or password. Please try again.')
+    } catch (err) {
+      const code = (err && err.code) || ''
+      console.error('Login error:', code, err)
+
+      if (code === 'auth/unauthorized-domain') {
+        setLoginError(
+          'This website address is not allowed in Firebase yet. Add it under Authentication → Settings → Authorized domains.'
+        )
+      } else if (code === 'auth/operation-not-allowed') {
+        setLoginError(
+          'Email/Password login is not turned on in Firebase (Authentication → Sign-in method).'
+        )
+      } else if (code === 'auth/invalid-api-key' || code === 'auth/api-key-not-valid.-please-pass-a-valid-api-key.') {
+        setLoginError('The Firebase settings in firebase.js are wrong. Check the apiKey.')
+      } else if (code === 'auth/network-request-failed') {
+        setLoginError('Network problem. Check your internet connection and try again.')
+      } else if (code === 'auth/too-many-requests') {
+        setLoginError('Too many attempts. Wait a few minutes and try again.')
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found' ||
+        code === 'auth/invalid-email'
+      ) {
+        setLoginError('Wrong email or password. Please try again.')
+      } else {
+        setLoginError('Login failed (' + (code || 'unknown error') + ').')
+      }
     }
     setLoggingIn(false)
   }
@@ -246,14 +272,37 @@ function App() {
       {view === 'home' && (
         <>
           <header className="hero" id="home">
-            <p className="hero-label">ACADEMIA INTERNATIONAL COLLEGE</p>
-            <h1>Academia Digital Notice Board</h1>
-            <p>
-              Stay informed. Stay connected. Never miss an important college update.
-            </p>
-            <a href="#notices" className="hero-button">
-              Explore Latest Notices
-            </a>
+            <div className="hero-text">
+              <p className="hero-label">ACADEMIA INTERNATIONAL COLLEGE</p>
+              <h1>Academia Digital Notice Board</h1>
+              <p>
+                Stay informed. Stay connected. Never miss an important college update.
+              </p>
+              <a href="#notices" className="hero-button">
+                Explore Latest Notices
+              </a>
+            </div>
+
+            <div className="hero-art" aria-hidden="true">
+              <div className="sheet sheet-1" data-category="Academic">
+                <span></span>
+                <i></i>
+                <i></i>
+                <i></i>
+              </div>
+              <div className="sheet sheet-2" data-category="Examination">
+                <span></span>
+                <i></i>
+                <i></i>
+                <i></i>
+              </div>
+              <div className="sheet sheet-3" data-category="Events">
+                <span></span>
+                <i></i>
+                <i></i>
+                <i></i>
+              </div>
+            </div>
           </header>
 
           <main>
@@ -272,16 +321,20 @@ function App() {
                   onChange={(e) => setSearch(e.target.value)}
                 />
 
-                <select
-                  value={category}
-                  onChange={(e) => setCategory(e.target.value)}
-                >
-                  {filterCategories.map((item) => (
-                    <option key={item} value={item}>
-                      {item === 'All' ? 'All Categories' : item}
-                    </option>
-                  ))}
-                </select>
+              </div>
+
+              <div className="chips">
+                {filterCategories.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    data-category={item}
+                    className={'chip' + (category === item ? ' active' : '')}
+                    onClick={() => setCategory(item)}
+                  >
+                    {item === 'All' ? 'All notices' : item}
+                  </button>
+                ))}
               </div>
 
               <p className="demo-label">STUDENT PROJECT — NOT AN OFFICIAL COLLEGE NOTICE SERVICE</p>
@@ -295,7 +348,11 @@ function App() {
 
                 {!loading && !loadError && filteredNotices.length > 0 &&
                   filteredNotices.map((notice) => (
-                    <article className="notice-card" key={notice.id}>
+                    <article
+                      className="notice-card"
+                      key={notice.id}
+                      data-category={notice.category}
+                    >
                       <span className="notice-category">{notice.category}</span>
                       <p className="notice-date">{formatDate(notice)}</p>
                       <h3>{notice.title}</h3>
@@ -512,6 +569,7 @@ function App() {
         >
           <div
             className="notice-modal"
+            data-category={selectedNotice.category}
             onClick={(e) => e.stopPropagation()}
           >
             <button
