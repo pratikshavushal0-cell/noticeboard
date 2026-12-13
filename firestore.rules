@@ -1,0 +1,87 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdminAccount() {
+      return signedIn() && request.auth.token.email in [
+        'pratikshacsit083@academiacollege.edu.np',
+        'pratikshavushal69@gmail.com',
+        'pratikshavushal0@gmail.com'
+      ];
+    }
+
+    function adminUsedSecondFactor() {
+      return isAdminAccount()
+        && request.auth.token.firebase.sign_in_second_factor == 'phone';
+    }
+
+    function activeAccount() {
+      let profilePath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return signedIn()
+        && (!exists(profilePath) || get(profilePath).data.get('blocked', false) == false);
+    }
+
+    function validUserProfile(data) {
+      return data.keys().hasOnly(['name', 'email', 'createdAt', 'lastLogin', 'blocked'])
+        && data.name is string
+        && data.email is string
+        && data.createdAt is timestamp
+        && data.lastLogin is timestamp
+        && (!('blocked' in data.keys()) || data.blocked is bool);
+    }
+
+    function validNotice(data) {
+      return data.keys().hasOnly([
+          'title', 'category', 'shortDescription', 'description', 'photos',
+          'coverImage', 'connectedGmail', 'publishedBy', 'createdAt',
+          'updatedAt', 'updatedBy', 'pinned', 'important'
+        ])
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 180
+        && data.category in ['Academic', 'Examination', 'Events', 'Holidays', 'Admissions', 'General']
+        && data.shortDescription is string
+        && data.description is string
+        && data.photos is list
+        && data.photos.size() <= 6
+        && data.coverImage is string
+        && data.connectedGmail is string
+        && data.publishedBy is string
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data.keys()) || data.updatedAt is timestamp)
+        && (!('updatedBy' in data.keys()) || data.updatedBy is string)
+        && (!('pinned' in data.keys()) || data.pinned is bool)
+        && (!('important' in data.keys()) || data.important is bool);
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && (request.auth.uid == userId || adminUsedSecondFactor());
+      allow list: if adminUsedSecondFactor();
+      allow create: if signedIn()
+        && request.auth.uid == userId
+        && validUserProfile(request.resource.data)
+        && request.resource.data.email == request.auth.token.email
+        && !('blocked' in request.resource.data.keys());
+      allow update: if (adminUsedSecondFactor() && validUserProfile(request.resource.data))
+        || (signedIn()
+          && request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastLogin'])
+          && request.resource.data.lastLogin is timestamp);
+      allow delete: if adminUsedSecondFactor();
+    }
+
+    match /notices/{noticeId} {
+      allow read: if activeAccount() && (!isAdminAccount() || adminUsedSecondFactor());
+      allow create: if adminUsedSecondFactor() && validNotice(request.resource.data);
+      allow update: if adminUsedSecondFactor() && validNotice(request.resource.data);
+      allow delete: if adminUsedSecondFactor();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

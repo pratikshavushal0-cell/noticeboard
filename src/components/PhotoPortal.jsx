@@ -127,10 +127,10 @@ export function NoticePhotoUploader({ photos = [], onChange, disabled = false })
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Label className="flex items-center gap-2">
-          <Camera className="h-4 w-4 text-[#6d28d9]" />
+          <Camera className="h-4 w-4 text-[#243b70]" />
           Notice Photos ({photos.length}/6)
         </Label>
-        <span className="text-xs text-[#6f6a94]">
+        <span className="text-xs text-[#64748b]">
           Upload usage: {formatBytes(inlineBytes)} / {formatBytes(MAX_INLINE_BYTES)}
         </span>
       </div>
@@ -148,7 +148,7 @@ export function NoticePhotoUploader({ photos = [], onChange, disabled = false })
         }}
         className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors ${
           dragging
-            ? 'border-[#6d28d9] bg-slate-100'
+            ? 'border-[#243b70] bg-slate-100'
             : 'border-slate-300 bg-slate-50 hover:border-slate-400'
         }`}
       >
@@ -165,13 +165,13 @@ export function NoticePhotoUploader({ photos = [], onChange, disabled = false })
           }}
         />
         <div className="mx-auto flex max-w-md flex-col items-center gap-2">
-          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-200/80 text-[#6d28d9]">
+          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-200/80 text-[#243b70]">
             <Upload className="h-5 w-5" />
           </div>
           <p className="text-sm font-medium text-[#160f3a]">
             Drag and drop notice photos here, or browse from your device
           </p>
-          <p className="text-xs text-[#6f6a94]">
+          <p className="text-xs text-[#64748b]">
             JPG, PNG, or WebP. Photos are automatically optimized for fast loading.
           </p>
           <Button
@@ -190,7 +190,7 @@ export function NoticePhotoUploader({ photos = [], onChange, disabled = false })
 
       <div className="flex gap-2">
         <div className="relative flex-1">
-          <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6f6a94]" />
+          <Link2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748b]" />
           <Input
             type="url"
             value={urlInput}
@@ -231,11 +231,13 @@ export function NoticePhotoUploader({ photos = [], onChange, disabled = false })
                   <img
                     src={photo.url}
                     alt={photo.caption || photo.name || 'Notice attachment'}
+                    loading="lazy"
+                    decoding="async"
                     className={getPhotoImageClass(photo)}
                   />
                   {index === 0 && (
                     <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-md bg-[#160f3a]/85 px-2 py-0.5 text-[11px] font-semibold text-white">
-                      <Star className="h-3 w-3 fill-[#ffc83d] text-[#ffc83d]" />
+                      <Star className="h-3 w-3 fill-[#d6ad55] text-[#d6ad55]" />
                       Cover Photo
                     </span>
                   )}
@@ -413,7 +415,7 @@ export function NoticePhotoPortal({
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div>
               <CardTitle className="flex items-center gap-2 text-lg">
-                <Camera className="h-5 w-5 text-[#6d28d9]" />
+                <Camera className="h-5 w-5 text-[#243b70]" />
                 Notice Photo Portal
               </CardTitle>
               <CardDescription className="mt-1">
@@ -429,18 +431,19 @@ export function NoticePhotoPortal({
             >
               <a
                 href={buildGmailComposeUrl({
-                  subject: 'Notice Photo Submission — Academia Digital Notice Board',
-                  body: 'Notice Title:\nCategory:\nPhoto details:\n',
+                  subject: 'Notice or Photo Submission — Academia Digital Notice Board',
+                  body: 'Hello Notice Desk,\n\nSubmission type:\nNotice title or photo description:\nDetails:\n\nI have attached the relevant notice or photograph.\n',
                 })}
                 target="_blank"
                 rel="noreferrer"
               >
-                <Mail className="h-4 w-4 text-[#6d28d9]" />
-                Send Photo to Gmail
-                <ExternalLink className="h-3.5 w-3.5 text-[#6f6a94]" />
+                <Mail className="h-4 w-4 text-[#243b70]" />
+                Send Notice or Photo via Gmail
+                <ExternalLink className="h-3.5 w-3.5 text-[#64748b]" />
               </a>
             </Button>
           </div>
+          <p className="mt-2 text-xs text-slate-500">The Gmail composer opens with a prepared message. Attach your notice or photograph and send it from your email account.</p>
         </CardHeader>
 
         <CardContent className="pt-5 space-y-5">
@@ -472,7 +475,7 @@ export function NoticePhotoPortal({
                       setStatusMessage('')
                       setErrorMessage('')
                     }}
-                    className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d28d9]/30 focus-visible:border-[#6d28d9]"
+                    className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#243b70]/30 focus-visible:border-[#243b70]"
                   >
                     {notices.map((notice) => (
                       <option key={notice.id} value={notice.id}>
@@ -550,6 +553,8 @@ export function NoticePhotoPortal({
                       <img
                         src={item.url}
                         alt={item.caption || item.noticeTitle}
+                        loading="lazy"
+                        decoding="async"
                         className={`${getPhotoImageClass(item)} transition-transform duration-500 ease-out group-hover:scale-[1.02]`}
                       />
                     </button>
@@ -558,7 +563,7 @@ export function NoticePhotoPortal({
                         <Badge className={catStyle.badge}>
                           {item.noticeCategory}
                         </Badge>
-                        <span className="text-xs text-[#6f6a94]">
+                        <span className="text-xs text-[#64748b]">
                           {formatDate(item.noticeDate)}
                         </span>
                       </div>
@@ -566,7 +571,7 @@ export function NoticePhotoPortal({
                         {item.noticeTitle}
                       </p>
                       {item.caption && (
-                        <p className="line-clamp-1 text-xs text-[#6f6a94]">
+                        <p className="line-clamp-1 text-xs text-[#64748b]">
                           {item.caption}
                         </p>
                       )}

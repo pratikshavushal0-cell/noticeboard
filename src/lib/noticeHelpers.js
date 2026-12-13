@@ -18,34 +18,34 @@ export const CATEGORIES = [
 
 export const CATEGORY_STYLES = {
   Academic: {
-    bar: 'bg-[#4f46e5]',
-    badge: 'bg-[#e8e7ff] text-[#3730a3] border-[#c7d2fe]',
-    dot: 'bg-[#4f46e5]',
+    bar: 'bg-[#243b70]',
+    badge: 'bg-[#eef2f7] text-[#243b70] border-[#d6dfea]',
+    dot: 'bg-[#243b70]',
   },
   Examination: {
-    bar: 'bg-[#e11d48]',
-    badge: 'bg-[#ffe4ea] text-[#9f1239] border-[#fecdd3]',
-    dot: 'bg-[#e11d48]',
+    bar: 'bg-[#243b70]',
+    badge: 'bg-[#eef2f7] text-[#243b70] border-[#d6dfea]',
+    dot: 'bg-[#243b70]',
   },
   Events: {
-    bar: 'bg-[#f59e0b]',
-    badge: 'bg-[#fff1cc] text-[#8a5400] border-[#fde68a]',
-    dot: 'bg-[#f59e0b]',
+    bar: 'bg-[#243b70]',
+    badge: 'bg-[#eef2f7] text-[#243b70] border-[#d6dfea]',
+    dot: 'bg-[#243b70]',
   },
   Holidays: {
-    bar: 'bg-[#10b981]',
-    badge: 'bg-[#d9f8ec] text-[#047857] border-[#a7f3d0]',
-    dot: 'bg-[#10b981]',
+    bar: 'bg-[#243b70]',
+    badge: 'bg-[#eef2f7] text-[#243b70] border-[#d6dfea]',
+    dot: 'bg-[#243b70]',
   },
   Admissions: {
-    bar: 'bg-[#c026d3]',
-    badge: 'bg-[#fae3fd] text-[#86198f] border-[#f5d0fe]',
-    dot: 'bg-[#c026d3]',
+    bar: 'bg-[#243b70]',
+    badge: 'bg-[#eef2f7] text-[#243b70] border-[#d6dfea]',
+    dot: 'bg-[#243b70]',
   },
   General: {
-    bar: 'bg-[#0ea5e9]',
-    badge: 'bg-[#dff3fd] text-[#0369a1] border-[#bae6fd]',
-    dot: 'bg-[#0ea5e9]',
+    bar: 'bg-[#243b70]',
+    badge: 'bg-[#eef2f7] text-[#243b70] border-[#d6dfea]',
+    dot: 'bg-[#243b70]',
   },
 }
 
@@ -84,7 +84,18 @@ export function authMessage(err) {
     case 'auth/weak-password':
       return 'Password is too weak. Use at least 6 characters.'
     case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a few minutes and try again.'
+      return 'Too many attempts or SMS requests. Please wait before trying again.'
+    case 'auth/invalid-verification-code':
+      return 'That verification code is incorrect. Check the latest SMS and try again.'
+    case 'auth/code-expired':
+    case 'auth/session-expired':
+      return 'That verification code has expired. Request a new code and try again.'
+    case 'auth/quota-exceeded':
+      return 'The SMS limit for this project has been reached. Wait and contact the portal administrator if it continues.'
+    case 'auth/captcha-check-failed':
+      return 'The security check could not be completed. Refresh the page and try again.'
+    case 'auth/invalid-phone-number':
+      return 'Enter a valid phone number in international format, including the country code.'
     case 'auth/network-request-failed':
       return 'Network problem. Check your internet connection and try again.'
     case 'auth/popup-closed-by-user':

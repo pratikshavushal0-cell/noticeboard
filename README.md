@@ -1,17 +1,26 @@
-# React + Vite
+# Academia International College Digital Notice Board
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+The Digital Notice Board is a React web application for publishing and reading college announcements. It uses Firebase Authentication and Cloud Firestore, with administrative publishing tools and a Photo Portal.
 
-Currently, two official plugins are available:
+## Start locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+```sh
+npm install
+npm run dev
+```
 
-## React Compiler
+Run `npm run lint` and `npm run build` before a release. See [docs/SETUP.md](./docs/SETUP.md) for setup details and [docs/README.md](./docs/README.md) for the full project documentation.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Current capabilities
 
-## Expanding the ESLint configuration
+- Public notice browsing, search, categories, and notice detail pages
+- Firebase email/password authentication and admin tools
+- Notice creation, editing, deletion, and attachments
+- Photo Portal, user management, Gmail compose links, and contact notification integration
+- Firebase SMS multi-factor authentication flow in the client; enabling it requires Firebase Identity Platform configuration
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
-# noticeboard
+## Security and deployment notes
+
+Admin UI checks are not a substitute for Firestore Security Rules. Verify the rules deployed in the Firebase project before relying on admin protection. Local rule files and client-side configuration do not establish the state of remote Firebase settings. See [docs/AUTHENTICATION.md](./docs/AUTHENTICATION.md) and [docs/DEBUGGING.md](./docs/DEBUGGING.md).
+
+The site is deployed on Vercel. Deployment protection, domains, and any automation bypass credentials are managed in the Vercel project settings. Never commit service-account credentials or private keys.

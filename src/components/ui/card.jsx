@@ -44,7 +44,7 @@ CardTitle.displayName = 'CardTitle'
 const CardDescription = React.forwardRef(({ className, ...props }, ref) => (
   <p
     ref={ref}
-    className={cn('text-sm text-[#6f6a94]', className)}
+    className={cn('text-sm text-[#64748b]', className)}
     {...props}
   />
 ))

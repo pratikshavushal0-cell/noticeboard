@@ -5,6 +5,13 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  getMultiFactorResolver,
+  multiFactor,
+  PhoneAuthProvider,
+  PhoneMultiFactorGenerator,
+  RecaptchaVerifier,
+  sendEmailVerification,
+  reload,
   signOut,
 } from 'firebase/auth'
 import {
@@ -42,8 +49,8 @@ import {
   List,
   LogOut,
   Mail,
+  Menu,
   MapPin,
-  Maximize2,
   Pencil,
   Phone,
   PlusCircle,
@@ -63,7 +70,6 @@ import {
   authMessage,
   buildGmailComposeUrl,
   formatDate,
-  getPhotoImageClass,
   notifyConnectedGmail,
 } from '@/lib/noticeHelpers'
 import { NoticePhotoPortal, NoticePhotoUploader } from '@/components/PhotoPortal'
@@ -101,6 +107,7 @@ const emptyForm = {
   shortDescription: '',
   description: '',
   photos: [],
+  pinned: false,
 }
 
 function App() {
@@ -110,6 +117,7 @@ function App() {
   const [profile, setProfile] = useState(null)
   const [profileReady, setProfileReady] = useState(false)
   const signingUp = useRef(false)
+  const recaptchaRef = useRef(null)
 
   // ----- auth form -----
   const [mode, setMode] = useState('login') // 'login' | 'signup' | 'reset'
@@ -120,15 +128,25 @@ function App() {
   const [authError, setAuthError] = useState('')
   const [authInfo, setAuthInfo] = useState('')
   const [busy, setBusy] = useState(false)
+  const [mfaResolver, setMfaResolver] = useState(null)
+  const [mfaHint, setMfaHint] = useState(null)
+  const [mfaVerificationId, setMfaVerificationId] = useState('')
+  const [mfaCode, setMfaCode] = useState('')
+  const [securityOpen, setSecurityOpen] = useState(false)
+  const [securityPhone, setSecurityPhone] = useState('')
+  const [securityCode, setSecurityCode] = useState('')
+  const [securityVerificationId, setSecurityVerificationId] = useState('')
+  const [securityMessage, setSecurityMessage] = useState('')
+  const [securityError, setSecurityError] = useState('')
 
   // ----- notice board state -----
   const [view, setView] = useState('home') // 'home' | 'admin'
+  const [route, setRoute] = useState(() => window.location.pathname)
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('All')
   const [onlyWithPhotos, setOnlyWithPhotos] = useState(false)
   const [sortBy, setSortBy] = useState('newest') // 'newest' | 'oldest' | 'photos'
-  const [layoutMode, setLayoutMode] = useState('grid') // 'grid' | 'list'
-  const [selectedNotice, setSelectedNotice] = useState(null)
+  const [layoutMode, setLayoutMode] = useState('list') // 'grid' | 'list'
   const [lightboxState, setLightboxState] = useState(null) // { photos, index, title }
   const [copiedId, setCopiedId] = useState(null)
   const [scrollState, setScrollState] = useState({ y: 0, progress: 0 })
@@ -156,6 +174,24 @@ function App() {
   const activeNotices = user && isProfileReady && !blocked ? notices : []
   const activeUsers = isAdmin ? users : []
   const isLoadingNotices = Boolean(user && isProfileReady && !blocked && loading)
+  const routeNoticeId = route.match(/^\/notices\/([^/]+)\/?$/)?.[1]
+  const routeNotice = routeNoticeId ? notices.find((item) => item.id === decodeURIComponent(routeNoticeId)) : null
+  const isNoticesPage = /^\/notices\/?$/.test(route)
+  const isDetailPage = Boolean(routeNoticeId)
+  const isAboutPage = /^\/about\/?$/.test(route)
+
+  function navigate(path) {
+    if (window.location.pathname !== path) window.history.pushState({}, '', path)
+    setRoute(path)
+    setView('home')
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  useEffect(() => {
+    const onPopState = () => { setRoute(window.location.pathname); setView('home') }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
 
   // 1. Watch Firebase Auth session
   useEffect(() => {
@@ -199,8 +235,8 @@ function App() {
               lastLogin: serverTimestamp(),
             })
           }
-        } catch (err) {
-          console.error('Profile error:', err)
+        } catch {
+          // Avoid logging account details while the profile listener starts.
         }
       }
 
@@ -325,6 +361,150 @@ function App() {
     setMode(next)
     setAuthError('')
     setAuthInfo('')
+    if (next !== 'mfa') {
+      setMfaResolver(null)
+      setMfaHint(null)
+      setMfaVerificationId('')
+      setMfaCode('')
+    }
+  }
+
+  function createMfaRecaptcha() {
+    recaptchaRef.current?.clear()
+    recaptchaRef.current = new RecaptchaVerifier(auth, 'mfa-recaptcha', {
+      size: 'invisible',
+    })
+    return recaptchaRef.current
+  }
+
+  function beginMfaSignIn(error) {
+    const resolver = getMultiFactorResolver(auth, error)
+    const phoneFactor = resolver.hints.find(
+      (factor) => factor.factorId === PhoneMultiFactorGenerator.FACTOR_ID
+    )
+    if (!phoneFactor) {
+      setAuthError('This account requires a verification method this sign-in page does not support. Contact the administrator.')
+      return
+    }
+    setMfaResolver(resolver)
+    setMfaHint(phoneFactor)
+    setMfaVerificationId('')
+    setMfaCode('')
+    setMode('mfa')
+    setAuthError('')
+    setAuthInfo('')
+  }
+
+  async function sendMfaSignInCode() {
+    setAuthError('')
+    setBusy(true)
+    try {
+      const verifier = createMfaRecaptcha()
+      const provider = new PhoneAuthProvider(auth)
+      const verificationId = await provider.verifyPhoneNumber(
+        { multiFactorHint: mfaHint, session: mfaResolver.session },
+        verifier
+      )
+      setMfaVerificationId(verificationId)
+      setAuthInfo(`A verification code was sent to ${mfaHint.phoneNumber}.`)
+    } catch (error) {
+      setAuthError(authMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function completeMfaSignIn(event) {
+    event.preventDefault()
+    setAuthError('')
+    setBusy(true)
+    try {
+      const credential = PhoneAuthProvider.credential(mfaVerificationId, mfaCode.trim())
+      await mfaResolver.resolveSignIn(PhoneMultiFactorGenerator.assertion(credential))
+      setPassword('')
+      switchMode('login')
+    } catch (error) {
+      setAuthError(authMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function sendMfaEnrollmentCode() {
+    setSecurityError('')
+    setSecurityMessage('')
+    setBusy(true)
+    try {
+      await reload(user)
+      if (!auth.currentUser?.emailVerified) {
+        setSecurityError('Verify your email address before adding a second factor.')
+        return
+      }
+      const session = await multiFactor(user).getSession()
+      const verifier = createMfaRecaptcha()
+      const provider = new PhoneAuthProvider(auth)
+      const normalizedPhone = securityPhone.trim().replace(/\s+/g, '')
+      const verificationId = await provider.verifyPhoneNumber(
+        { phoneNumber: normalizedPhone, session },
+        verifier
+      )
+      setSecurityVerificationId(verificationId)
+      setSecurityMessage(`A verification code was sent to ${normalizedPhone}.`)
+    } catch (error) {
+      setSecurityError(error.code === 'auth/requires-recent-login'
+        ? 'For security, sign out and sign in again before adding a phone number.'
+        : authMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function completeMfaEnrollment(event) {
+    event.preventDefault()
+    setSecurityError('')
+    setSecurityMessage('')
+    setBusy(true)
+    try {
+      const credential = PhoneAuthProvider.credential(securityVerificationId, securityCode.trim())
+      await multiFactor(user).enroll(PhoneMultiFactorGenerator.assertion(credential), 'SMS phone')
+      setSecurityMessage('Two-step verification is enabled. Sign out and sign in again to confirm your phone on the next login.')
+      setSecurityPhone('')
+      setSecurityCode('')
+      setSecurityVerificationId('')
+    } catch (error) {
+      setSecurityError(error.code === 'auth/requires-recent-login'
+        ? 'For security, sign out and sign in again before finishing enrollment.'
+        : authMessage(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function sendVerificationEmail() {
+    setSecurityError('')
+    setSecurityMessage('')
+    try {
+      await sendEmailVerification(user)
+      setSecurityMessage('Verification email sent. Check your inbox before adding a second factor.')
+    } catch (error) {
+      setSecurityError(authMessage(error))
+    }
+  }
+
+  async function removeMfaFactor(factorUid) {
+    setSecurityError('')
+    setSecurityMessage('')
+    setBusy(true)
+    try {
+      await multiFactor(user).unenroll(factorUid)
+      setSecurityMessage('Two-step verification has been removed from this account.')
+    } catch (error) {
+      setSecurityError(error.code === 'auth/requires-recent-login'
+        ? 'For security, sign out and sign in again before removing this phone.'
+        : authMessage(error))
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function handleGoogleSignIn() {
@@ -334,8 +514,8 @@ function App() {
     try {
       await signInWithPopup(auth, googleProvider)
     } catch (err) {
-      console.error('Google login error:', err)
-      setAuthError(authMessage(err))
+      if (err.code === 'auth/multi-factor-auth-required') beginMfaSignIn(err)
+      else setAuthError(authMessage(err))
     }
     setBusy(false)
   }
@@ -400,8 +580,8 @@ function App() {
       await signInWithEmailAndPassword(auth, cleanEmail, password)
       setPassword('')
     } catch (err) {
-      console.error('Login error:', err)
-      setAuthError(authMessage(err))
+      if (err.code === 'auth/multi-factor-auth-required') beginMfaSignIn(err)
+      else setAuthError(authMessage(err))
     }
     setBusy(false)
   }
@@ -425,6 +605,7 @@ function App() {
       shortDescription: notice.shortDescription || '',
       description: notice.description || '',
       photos: Array.isArray(notice.photos) ? notice.photos : [],
+      pinned: Boolean(notice.pinned || notice.important),
     })
     setAdminMessage('')
     setAdminError('')
@@ -458,6 +639,7 @@ function App() {
       shortDescription: form.shortDescription.trim(),
       description: form.description.trim(),
       photos: photosList,
+      pinned: Boolean(form.pinned),
       coverImage: photosList[0]?.url || '',
       connectedGmail: CONNECTED_GMAIL,
       publishedBy: user.email || CONNECTED_GMAIL,
@@ -558,6 +740,11 @@ function App() {
   }
 
   function downloadUsersCsv() {
+    const csvCell = (value) => {
+      const text = String(value ?? '')
+      const safeText = /^[\t\r =+\-@]/.test(text) ? `'${text}` : text
+      return `"${safeText.replace(/"/g, '""')}"`
+    }
     const rows = [['Name', 'Email', 'Joined', 'Last login', 'Status']]
     users.forEach((person) => {
       rows.push([
@@ -568,11 +755,7 @@ function App() {
         person.blocked ? 'Blocked' : 'Active',
       ])
     })
-    const csv = rows
-      .map((row) =>
-        row.map((cell) => '"' + String(cell).replace(/"/g, '""') + '"').join(',')
-      )
-      .join('\n')
+    const csv = rows.map((row) => row.map(csvCell).join(',')).join('\n')
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -660,34 +843,26 @@ function App() {
     <button
       type="button"
       onClick={() => {
-        setView('home')
-        window.scrollTo({ top: 0, behavior: 'smooth' })
+        navigate('/')
       }}
-      className="flex items-center gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d28d9] rounded-lg"
+      aria-label="Go to notice board home"
+      className="site-brand flex items-center gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#243b70] rounded-lg"
     >
       <img
         src={LOGO_URL}
         alt="Academia International College logo"
-        className="h-10 w-auto shrink-0 object-contain"
+        className="site-brand-mark h-10 w-auto shrink-0 object-contain"
         onError={(e) => {
           e.currentTarget.style.display = 'none'
         }}
       />
-      <div>
-        <div className="font-['Plus_Jakarta_Sans',sans-serif] text-base font-bold leading-tight text-[#160f3a]">
-          Academia International College
-        </div>
-        <div className="text-xs font-medium text-slate-500">
-          Digital Notice Board
-        </div>
-      </div>
     </button>
   )
 
   const footer = (
     <footer
       id="contact"
-      className="mt-auto border-t border-slate-800 bg-[#160f3a] text-[#d6ccf5]"
+      className="institutional-footer mt-auto border-t border-slate-800 bg-[#160f3a] text-[#e7eaf0]"
     >
       <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:px-8">
         <div className="grid gap-8 md:grid-cols-3">
@@ -704,7 +879,7 @@ function App() {
               <h3 className="text-lg font-bold text-white">
                 Academia International College
               </h3>
-              <p className="mt-1 text-sm text-[#b9aedf]">
+              <p className="mt-1 text-sm text-[#cbd2e0]">
                 Centralized student notice portal for academic updates,
                 examinations, events, and photo circulars.
               </p>
@@ -714,22 +889,22 @@ function App() {
           <div className="space-y-2.5 text-sm">
             <h4 className="font-semibold text-white">Campus Contact</h4>
             <p className="flex items-center gap-2">
-              <MapPin className="h-4 w-4 text-[#ffc83d]" />
+              <MapPin className="h-4 w-4 text-[#d6ad55]" />
               Gwarko Chowk, Lalitpur-7, Nepal
             </p>
             <p className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-[#ffc83d]" />
+              <Globe className="h-4 w-4 text-[#d6ad55]" />
               www.academiacollege.edu.np
             </p>
             <p className="flex items-center gap-2">
-              <Phone className="h-4 w-4 text-[#ffc83d]" />
+              <Phone className="h-4 w-4 text-[#d6ad55]" />
               01-5425393 / 5443037
             </p>
           </div>
 
           <div className="space-y-3 text-sm">
             <h4 className="font-semibold text-white">Connected Notice Gmail</h4>
-            <p className="text-[#b9aedf]">
+            <p className="text-[#cbd2e0]">
               Notice updates and photo submissions are linked directly with:
             </p>
             <a
@@ -740,7 +915,7 @@ function App() {
               rel="noreferrer"
               className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/10 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/20"
             >
-              <Mail className="h-4 w-4 text-[#ffc83d]" />
+              <Mail className="h-4 w-4 text-[#d6ad55]" />
               {CONNECTED_GMAIL}
               <ExternalLink className="h-3.5 w-3.5 opacity-75" />
             </a>
@@ -749,7 +924,7 @@ function App() {
 
         <Separator className="my-8 bg-white/15" />
 
-        <div className="flex flex-col justify-between gap-2 text-xs text-[#9d92cc] sm:flex-row sm:items-center">
+        <div className="flex flex-col justify-between gap-2 text-xs text-[#aab4c5] sm:flex-row sm:items-center">
           <p>© 2026 Academia Digital Notice Board — Student Project</p>
           <p>Official Gmail Desk: {CONNECTED_GMAIL}</p>
         </div>
@@ -761,9 +936,9 @@ function App() {
 
   if (!authReady) {
     return (
-      <div className="grid min-h-screen place-items-center bg-[#f8fafc]">
+      <div className="grid min-h-screen place-items-center bg-[#f7f8fa]">
         <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 text-sm font-semibold text-[#160f3a] shadow-xs">
-          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#6d28d9]" />
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#243b70]" />
           Loading portal...
         </div>
       </div>
@@ -774,8 +949,8 @@ function App() {
 
   if (!user) {
     return (
-      <div className="flex min-h-screen flex-col bg-[#f8fafc]">
-        <header className="sticky top-0 z-40 border-b border-slate-200 border-t-2 border-t-[#6d28d9] bg-white/95 backdrop-blur">
+      <div className="flex min-h-screen flex-col bg-[#f7f8fa]">
+        <header className="sticky top-0 z-40 border-b border-slate-200 border-t-2 border-t-[#243b70] bg-white/95 backdrop-blur">
           <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
             {brand}
             <a
@@ -784,7 +959,7 @@ function App() {
               })}
               target="_blank"
               rel="noreferrer"
-              className="hidden items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#6d28d9] sm:inline-flex"
+              className="hidden items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-[#243b70] sm:inline-flex"
             >
               <Mail className="h-3.5 w-3.5" />
               {CONNECTED_GMAIL}
@@ -792,17 +967,17 @@ function App() {
           </div>
         </header>
 
-        <main className="flex-1 bg-gradient-to-b from-[#160f3a] via-[#271761] to-[#f8fafc] py-12 sm:py-16">
+        <main className="login-main flex-1 bg-gradient-to-b from-[#160f3a] via-[#271761] to-[#f7f8fa] py-12 sm:py-16">
           <div className="mx-auto grid max-w-6xl items-center gap-10 px-4 sm:px-6 lg:grid-cols-[1.1fr_0.9fr] lg:px-8">
             <div className="animate-hero-enter space-y-5 text-white">
-              <div className="inline-flex items-center gap-2 rounded-md border border-white/20 bg-white/10 px-3 py-1 text-xs font-semibold tracking-wide text-[#ffc83d]">
+              <div className="inline-flex items-center gap-2 rounded-md border border-white/20 bg-white/10 px-3 py-1 text-xs font-semibold tracking-wide text-[#d6ad55]">
                 <Building2 className="h-3.5 w-3.5" />
                 ACADEMIA STUDENT & ADMIN PORTAL
               </div>
               <h1 className="text-3xl font-extrabold leading-tight text-white sm:text-5xl">
                 Academia Digital Notice Board
               </h1>
-              <p className="max-w-xl text-base leading-relaxed text-[#dfd7fb]">
+              <p className="max-w-xl text-base leading-relaxed text-[#e7eaf0]">
                 Sign in with your college Gmail or student account to read the
                 latest academic notices, exam schedules, event circulars, and
                 attached notice photos.
@@ -811,19 +986,19 @@ function App() {
               <div className="grid max-w-lg grid-cols-1 gap-3 pt-2 sm:grid-cols-2">
                 <div className="rounded-lg border border-white/15 bg-white/10 p-3.5">
                   <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                    <Camera className="h-4 w-4 text-[#ffc83d]" />
+                    <Camera className="h-4 w-4 text-[#d6ad55]" />
                     Photo Notice Portal
                   </div>
-                  <p className="mt-1 text-xs text-[#cfc4f7]">
+                  <p className="mt-1 text-xs text-[#e7eaf0]">
                     View official circulars and event photos directly inside notices.
                   </p>
                 </div>
                 <div className="rounded-lg border border-white/15 bg-white/10 p-3.5">
                   <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                    <Mail className="h-4 w-4 text-[#ffc83d]" />
+                    <Mail className="h-4 w-4 text-[#d6ad55]" />
                     Gmail Connected
                   </div>
-                  <p className="mt-1 truncate text-xs text-[#cfc4f7]">
+                  <p className="mt-1 truncate text-xs text-[#e7eaf0]">
                     {CONNECTED_GMAIL}
                   </p>
                 </div>
@@ -832,7 +1007,12 @@ function App() {
 
             <Card className="animate-hero-enter border-slate-200 shadow-xl">
               <CardHeader className="pb-4">
-                {mode !== 'reset' ? (
+                {mode === 'mfa' ? (
+                  <div>
+                    <CardTitle>Two-step verification</CardTitle>
+                    <CardDescription className="mt-1">Confirm your identity with the SMS code sent to {mfaHint?.phoneNumber}.</CardDescription>
+                  </div>
+                ) : mode !== 'reset' ? (
                   <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-200 bg-slate-100 p-1">
                     <button
                       type="button"
@@ -868,6 +1048,20 @@ function App() {
               </CardHeader>
 
               <CardContent className="space-y-4">
+                {mode === 'mfa' ? (
+                  <div className="space-y-4">
+                    {authError && <Alert variant="destructive">{authError}</Alert>}
+                    {authInfo && <Alert variant="success">{authInfo}</Alert>}
+                    {mfaVerificationId ? (
+                      <form onSubmit={completeMfaSignIn} className="space-y-3">
+                        <div className="space-y-1.5"><Label htmlFor="mfa-code">SMS verification code</Label><Input id="mfa-code" value={mfaCode} onChange={(event) => setMfaCode(event.target.value)} inputMode="numeric" autoComplete="one-time-code" required /></div>
+                        <Button type="submit" className="w-full" disabled={busy || mfaCode.trim().length < 6}>{busy ? 'Verifying…' : 'Verify and sign in'}</Button>
+                        <Button type="button" variant="outline" className="w-full" disabled={busy} onClick={sendMfaSignInCode}>{busy ? 'Sending…' : 'Resend verification code'}</Button>
+                      </form>
+                    ) : <Button type="button" className="w-full" disabled={busy} onClick={sendMfaSignInCode}>{busy ? 'Sending code…' : 'Send verification code'}</Button>}
+                    <button type="button" className="w-full text-sm font-semibold text-[#243b70]" onClick={() => switchMode('login')}>Cancel and return to login</button>
+                  </div>
+                ) : <>
                 {mode !== 'reset' && (
                   <>
                     <Button
@@ -877,7 +1071,7 @@ function App() {
                       disabled={busy}
                       onClick={handleGoogleSignIn}
                     >
-                      <Mail className="h-4 w-4 text-[#6d28d9]" />
+                      <Mail className="h-4 w-4 text-[#243b70]" />
                       Continue with Google (Gmail)
                     </Button>
 
@@ -946,7 +1140,7 @@ function App() {
                         type="checkbox"
                         checked={agree}
                         onChange={(e) => setAgree(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#6d28d9]"
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#243b70]"
                       />
                       <span>
                         I understand that my name and email address will be
@@ -974,7 +1168,7 @@ function App() {
                     <button
                       type="button"
                       onClick={() => switchMode('reset')}
-                      className="text-xs font-semibold text-[#6d28d9] hover:underline cursor-pointer"
+                      className="text-xs font-semibold text-[#243b70] hover:underline cursor-pointer"
                     >
                       Forgot password?
                     </button>
@@ -983,13 +1177,15 @@ function App() {
                     <button
                       type="button"
                       onClick={() => switchMode('login')}
-                      className="text-xs font-semibold text-[#6d28d9] hover:underline cursor-pointer"
+                      className="text-xs font-semibold text-[#243b70] hover:underline cursor-pointer"
                     >
                       ← Back to log in
                     </button>
                   )}
                 </div>
+                </>}
               </CardContent>
+              <div id="mfa-recaptcha" aria-hidden="true" className="h-0 overflow-hidden" />
             </Card>
           </div>
         </main>
@@ -1003,9 +1199,9 @@ function App() {
 
   if (!isProfileReady) {
     return (
-      <div className="grid min-h-screen place-items-center bg-[#f8fafc]">
+      <div className="grid min-h-screen place-items-center bg-[#f7f8fa]">
         <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-3.5 text-sm font-semibold text-[#160f3a] shadow-xs">
-          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#6d28d9]" />
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[#243b70]" />
           Loading your account...
         </div>
       </div>
@@ -1016,8 +1212,8 @@ function App() {
 
   if (blocked && !isAdmin) {
     return (
-      <div className="flex min-h-screen flex-col bg-[#f8fafc]">
-        <header className="border-b border-slate-200 border-t-2 border-t-[#6d28d9] bg-white">
+      <div className="flex min-h-screen flex-col bg-[#f7f8fa]">
+        <header className="border-b border-slate-200 border-t-2 border-t-[#243b70] bg-white">
           <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
             {brand}
             <Button variant="outline" size="sm" onClick={handleLogout}>
@@ -1054,42 +1250,45 @@ function App() {
     (effectiveProfile && effectiveProfile.name) || user.displayName || user.email
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#f8fafc]">
+    <div className="flex min-h-screen flex-col bg-[#f7f8fa]">
       {/* Sticky Institutional Navbar */}
       <header
-        className={`sticky top-0 z-40 border-b border-t-2 border-t-[#6d28d9] bg-white/95 backdrop-blur transition-shadow duration-200 ${
+        className={`site-header sticky top-0 z-40 border-b border-t-2 border-t-[#243b70] bg-white/95 backdrop-blur transition-shadow duration-200 ${
           scrollState.y > 10
             ? 'border-slate-200/90 shadow-sm'
             : 'border-slate-200'
         }`}
       >
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
+        <div className="site-header-inner mx-auto flex w-full max-w-screen-2xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
           {brand}
 
           <nav className="flex items-center gap-2 sm:gap-4">
+            {!showAdmin && <details className="mobile-nav md:hidden">
+              <summary aria-label="Open site navigation"><Menu className="h-5 w-5" /><span className="sr-only">Navigation</span></summary>
+              <div className="mobile-nav-panel">
+                <button type="button" onClick={() => navigate('/')}>Home</button>
+                <button type="button" onClick={() => navigate('/notices')}>Notices</button>
+                <button type="button" onClick={() => navigate('/about')}>About</button>
+                <a href="#contact">Contact</a>
+                {isAdmin && <>
+                  <div className="mobile-nav-divider" />
+                  <button type="button" onClick={() => { setAdminTab('notices'); setView('admin'); window.scrollTo(0, 0) }}>Admin Portal</button>
+                  <button type="button" onClick={() => { setAdminTab('photos'); setView('admin'); window.scrollTo(0, 0) }}>Photo Portal</button>
+                </>}
+              </div>
+            </details>}
             {!showAdmin ? (
               <div className="hidden items-center gap-6 text-sm font-medium text-slate-700 md:flex">
-                <a
-                  href="#home"
-                  className="transition-colors hover:text-[#6d28d9]"
-                >
+                <button onClick={() => navigate('/')} className="transition-colors hover:text-[#243b70]">
                   Overview
-                </a>
-                <a
-                  href="#notices"
-                  className="transition-colors hover:text-[#6d28d9]"
-                >
-                  All Notices
-                </a>
-                <a
-                  href="#about"
-                  className="transition-colors hover:text-[#6d28d9]"
-                >
+                </button>
+                <button onClick={() => navigate('/notices')} className="transition-colors hover:text-[#243b70]">Notices</button>
+                <button onClick={() => navigate('/about')} className="transition-colors hover:text-[#243b70]">
                   About
-                </a>
+                </button>
                 <a
                   href="#contact"
-                  className="transition-colors hover:text-[#6d28d9]"
+                  className="transition-colors hover:text-[#243b70]"
                 >
                   Contact
                 </a>
@@ -1104,7 +1303,7 @@ function App() {
               </Button>
             )}
 
-            <div className="hidden items-center gap-2 rounded-full border border-slate-200 bg-[#f8fafc] px-3 py-1 text-xs font-medium text-slate-700 sm:flex">
+            <div className="hidden items-center gap-2 rounded-full border border-slate-200 bg-[#f7f8fa] px-3 py-1 text-xs font-medium text-slate-700 sm:flex">
               <span className="h-2 w-2 rounded-full bg-[#10b981]" />
               <span className="max-w-[140px] truncate">{displayName}</span>
             </div>
@@ -1112,6 +1311,7 @@ function App() {
             {isAdmin && !showAdmin && (
               <>
                 <Button
+                  className="hidden md:inline-flex"
                   size="sm"
                   onClick={() => {
                     setAdminMessage('')
@@ -1125,6 +1325,7 @@ function App() {
                   <span className="hidden sm:inline">Admin Portal</span>
                 </Button>
                 <Button
+                  className="hidden md:inline-flex"
                   size="sm"
                   variant="secondary"
                   onClick={() => {
@@ -1141,7 +1342,12 @@ function App() {
               </>
             )}
 
-            <Button variant="outline" size="sm" onClick={handleLogout}>
+            {!showAdmin && <Button aria-label="Security settings" title="Security settings" variant="outline" size="sm" onClick={() => { setSecurityError(''); setSecurityMessage(''); setSecurityOpen(true) }}>
+              <ShieldCheck className="h-4 w-4" />
+              <span className="hidden sm:inline">Security</span>
+            </Button>}
+
+            <Button aria-label="Log out" title="Log out" variant="outline" size="sm" onClick={handleLogout}>
               <LogOut className="h-4 w-4" />
               <span className="hidden sm:inline">Log out</span>
             </Button>
@@ -1150,138 +1356,85 @@ function App() {
         {!showAdmin && (
           <div className="h-[2px] w-full bg-slate-100">
             <div
-              className="h-full bg-[#6d28d9] transition-[width] duration-75 ease-out"
+              className="h-full bg-[#243b70] transition-[width] duration-75 ease-out"
               style={{ width: `${scrollState.progress}%` }}
             />
           </div>
         )}
       </header>
 
-      {!showAdmin && (
+      {!showAdmin && !isDetailPage && (
         <>
           {/* Grounded Institutional Header Band */}
-          <section
+          {!isNoticesPage && !isAboutPage && <section
             id="home"
-            className="border-b border-slate-800 bg-gradient-to-r from-[#160f3a] via-[#2b1768] to-[#4c1d95] text-white"
+            className="institution-hero border-b border-slate-200 bg-white text-[#160f3a]"
           >
-            <div className="mx-auto grid max-w-6xl gap-8 px-4 py-10 sm:px-6 sm:py-12 lg:grid-cols-[1.2fr_0.8fr] lg:items-center lg:px-8">
-              <div className="animate-hero-enter space-y-4">
-                <div className="inline-flex items-center gap-2 rounded-md border border-white/20 bg-white/10 px-3 py-1 text-xs font-semibold tracking-wide text-[#ffc83d]">
-                  <Bell className="h-3.5 w-3.5" />
-                  ACADEMIA INTERNATIONAL COLLEGE
-                </div>
-                <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl">
-                  Digital Notice Board
-                </h1>
-                <p className="max-w-xl text-sm leading-relaxed text-[#dfd7fb] sm:text-base">
-                  Access verified college announcements, examination schedules,
-                  holiday notices, and official notice photo attachments in one
-                  organized student portal.
-                </p>
-
-                <div className="flex flex-wrap items-center gap-3 pt-1">
-                  <Button variant="accent" asChild>
-                    <a href="#notices">
-                      Browse Notices
-                      <ArrowRight className="h-4 w-4" />
-                    </a>
-                  </Button>
-                  {isAdmin && (
-                    <Button
-                      variant="outline"
-                      className="border-white/25 bg-white/10 text-white hover:bg-white/20 hover:text-white"
-                      onClick={() => {
-                        setAdminTab('photos')
-                        setView('admin')
-                        window.scrollTo(0, 0)
-                      }}
-                    >
-                      <Camera className="h-4 w-4 text-[#ffc83d]" />
-                      Open Photo Portal
-                    </Button>
-                  )}
+            <div className="institution-hero-inner mx-auto grid max-w-6xl gap-10 px-4 py-12 sm:px-6 sm:py-16 lg:grid-cols-[1fr_0.72fr] lg:items-center lg:px-8">
+              <div className="institution-hero-copy animate-hero-enter space-y-5">
+                <p className="hero-kicker">DIGITAL NOTICE BOARD <span>·</span> GWARKO, LALITPUR</p>
+                <h1>Academia Digital<br /><em>Notice Board</em></h1>
+                <p className="hero-intro">A central platform for academic announcements, examination schedules, college events and important institutional updates.</p>
+                <div className="flex flex-wrap items-center gap-4 pt-1">
+                  <Button className="institution-primary" asChild><a href="/notices" onClick={(event) => { event.preventDefault(); navigate('/notices') }}>View Notices <ArrowRight className="h-4 w-4" /></a></Button>
+                  <button className="hero-admin-link" onClick={() => navigate('/about')}>About this portal</button>
                 </div>
               </div>
-
-              {/* Real Portal Summary Card */}
-              <div
-                style={{ animationDelay: '90ms' }}
-                className="animate-hero-enter rounded-xl border border-white/15 bg-white/10 p-5 backdrop-blur-xs"
-              >
-                <div className="flex items-center justify-between border-b border-white/15 pb-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#cfc4f7]">
-                    Portal Summary
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#34d399]">
-                    <span className="h-2 w-2 rounded-full bg-[#34d399]" />
-                    Live Sync
-                  </span>
-                </div>
-
-                <div className="mt-4 grid grid-cols-2 gap-3">
-                  <div className="rounded-lg bg-white/10 p-3">
-                    <div className="text-2xl font-bold text-white">
-                      {notices.length}
-                    </div>
-                    <div className="text-xs text-[#cfc4f7]">
-                      Published Notices
-                    </div>
-                  </div>
-                  <div className="rounded-lg bg-white/10 p-3">
-                    <div className="text-2xl font-bold text-white">
-                      {totalPhotoCount}
-                    </div>
-                    <div className="text-xs text-[#cfc4f7]">
-                      Notice Photos
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-3 flex items-center justify-between gap-2 rounded-lg bg-[#160f3a]/50 px-3 py-2.5 text-xs">
-                  <div className="flex min-w-0 items-center gap-2 text-[#e9e2ff]">
-                    <Mail className="h-3.5 w-3.5 shrink-0 text-[#ffc83d]" />
-                    <span className="truncate">{CONNECTED_GMAIL}</span>
-                  </div>
-                  <a
-                    href={buildGmailComposeUrl({
-                      subject: 'Notice Submission — Academia Digital Notice Board',
-                    })}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="shrink-0 font-semibold text-[#ffc83d] hover:underline"
-                  >
-                    Email Desk
-                  </a>
-                </div>
-              </div>
+              <aside className="hero-editorial-note">
+                <span className="hero-note-rule" />
+                <p>ACADEMIC INFORMATION</p>
+                <h2>Clear, timely updates for students and the college community.</h2>
+                <a href="/about" onClick={(event) => { event.preventDefault(); navigate('/about') }}>About this notice board <ArrowRight className="h-4 w-4" /></a>
+              </aside>
             </div>
-          </section>
+          </section>}
 
-          <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 lg:px-8">
+          <main className={`content-shell mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 lg:px-8 ${isNoticesPage ? 'archive-content' : 'home-content'}`}>
+            {isAboutPage && <div className="about-page mx-auto max-w-4xl">
+              <p className="hero-kicker">ABOUT THIS PORTAL</p>
+              <h1 className="mt-3 text-3xl leading-tight sm:text-4xl">Academia Digital Notice Board</h1>
+              <p className="mt-5 max-w-3xl text-lg leading-relaxed text-slate-600">Developed as a student project to make academic announcements, examination schedules, college events, and important updates easier for students to find and read.</p>
+              <div className="about-page-details mt-10 grid gap-8 border-y border-slate-200 py-8 md:grid-cols-2">
+                <section><h2 className="text-xl">Using the notice board</h2><p className="mt-3 text-base leading-relaxed text-slate-600">Browse recent updates from Home or open Notices to search by title, filter by category, and sort by publication date. Each notice has its own page with full details and available photos or documents.</p><p className="mt-3 text-base leading-relaxed text-slate-600">The portal also includes a photo gallery for notice attachments and account-based access to the available college updates.</p><button type="button" className="mt-5 inline-flex items-center gap-2 font-semibold text-[#243b70]" onClick={() => navigate('/notices')}>Go to notices <ArrowRight className="h-4 w-4" /></button></section>
+                <section><h2 className="text-xl">Submit a notice or photograph</h2><p className="mt-3 text-base leading-relaxed text-slate-600">Use the notice desk email to share an academic announcement, examination notice, or college photograph. Add a clear title and details in your message, then attach the notice or image before sending.</p><p className="mt-3 text-sm font-semibold text-[#160f3a]">{CONNECTED_GMAIL}</p><p className="mt-2 text-xs leading-relaxed text-slate-500">The email composer opens with a prepared subject and message; the portal does not send the email for you.</p><a className="mt-5 inline-flex items-center gap-2 font-semibold text-[#243b70]" href={buildGmailComposeUrl({ subject: 'Notice or Photo Submission — Academia Digital Notice Board', body: 'Hello Notice Desk,\n\nSubmission type:\nNotice title or photo description:\nDetails:\n\nI have attached the relevant notice or photograph.\n' })} target="_blank" rel="noreferrer"><Mail className="h-4 w-4" /> Send Notice or Photo via Gmail <ExternalLink className="h-4 w-4" /></a><p className="mt-5 border-t border-slate-200 pt-4 text-xs text-slate-500">This is a student-developed demonstration portal and is not an official college-operated notice service.</p></section>
+              </div>
+            </div>}
+            {isNoticesPage && <div className="mb-8 border-b border-slate-200 pb-6">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#243b70]">Academia International College</p>
+              <h1 className="mt-2 text-3xl font-extrabold text-[#160f3a] sm:text-4xl">College Notices &amp; Announcements</h1>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-600">College-related notices collected in this student-developed portal, arranged by date and category.</p>
+            </div>}
             {/* Notices Section */}
-            <section id="notices" className="space-y-6">
+            {!isAboutPage && <section id="notices" className="space-y-6">
+              {isNoticesPage && activeNotices.some((notice) => notice.pinned || notice.important) && <section className="important-notice-section rounded-xl border border-[#d6ad55] bg-amber-50/70 p-4 sm:p-5">
+                <div className="mb-3 flex items-center gap-2"><Bell className="h-4 w-4 text-amber-700" /><h2 className="text-lg font-bold text-[#160f3a]">Important notices</h2></div>
+                <div className="grid gap-3 sm:grid-cols-2">{activeNotices.filter((notice) => notice.pinned || notice.important).map((notice) => <button key={notice.id} type="button" onClick={() => navigate(`/notices/${encodeURIComponent(notice.id)}`)} className="rounded-lg border border-amber-200 bg-white p-4 text-left transition-shadow hover:shadow-sm">
+                  <div className="flex items-center justify-between gap-2"><Badge className={(CATEGORY_STYLES[notice.category] || CATEGORY_STYLES.General).badge}>{notice.category || 'General'}</Badge><span className="text-xs text-slate-500">{formatDate(notice.createdAt)}</span></div>
+                  <h3 className="mt-3 font-bold text-[#160f3a]">{notice.title}</h3><p className="mt-1 line-clamp-2 text-sm text-slate-600">{notice.shortDescription}</p>
+                </button>)}</div>
+              </section>}
               <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
                 <div>
-                  <p className="text-xs font-bold uppercase tracking-wider text-[#6d28d9]">
+                  {!isNoticesPage && <p className="text-xs font-bold uppercase tracking-wider text-[#243b70]">
                     Notice Feed
-                  </p>
+                  </p>}
                   <h2 className="mt-1 text-2xl font-bold text-[#160f3a] sm:text-3xl">
-                    Latest College Notices
+                    {isNoticesPage ? 'Notice archive' : 'Latest notices'}
                   </h2>
                   <p className="mt-1 text-sm text-slate-500">
-                    Student project demonstration portal · Connected with{' '}
-                    <span className="font-medium text-slate-700">
-                      {CONNECTED_GMAIL}
-                    </span>
+                    {isNoticesPage ? `${filteredNotices.length} notice${filteredNotices.length === 1 ? '' : 's'} in the archive` : 'Recent announcements from the college'}
                   </p>
+                  {!isNoticesPage && <div className="mt-4 flex flex-wrap gap-2" aria-label="Browse notices by category">
+                    {CATEGORIES.map((item) => <button key={item} type="button" onClick={() => { setCategory(item); navigate('/notices') }} className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-[#243b70] hover:text-[#243b70]">{item}</button>)}
+                  </div>}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+                {isNoticesPage && <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
                   <select
                     aria-label="Sort notices"
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value)}
-                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d28d9]/30"
+                    className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#243b70]/30"
                   >
                     <option value="newest">Newest first</option>
                     <option value="oldest">Oldest first</option>
@@ -1316,11 +1469,11 @@ function App() {
                       Row List
                     </button>
                   </div>
-                </div>
+                </div>}
               </div>
 
               {/* Search & Filter Toolbar */}
-              <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
+              {isNoticesPage && <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs">
                 <div className="flex flex-col gap-3 md:flex-row md:items-center">
                   <div className="relative flex-1">
                     <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -1368,7 +1521,7 @@ function App() {
                         onClick={() => setCategory(item)}
                         className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                           active
-                            ? 'border-[#6d28d9] bg-[#6d28d9] text-white'
+                            ? 'border-[#243b70] bg-[#243b70] text-white'
                             : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-slate-100'
                         }`}
                       >
@@ -1393,7 +1546,7 @@ function App() {
                     )
                   })}
                 </div>
-              </div>
+              </div>}
 
               {/* Aligned Notice Grid or List */}
               {isLoadingNotices && (
@@ -1444,12 +1597,15 @@ function App() {
                 filteredNotices.length > 0 &&
                 layoutMode === 'grid' && (
                   <div className="grid grid-cols-1 items-stretch gap-5 md:grid-cols-2 lg:grid-cols-3">
-                    {filteredNotices.map((notice, index) => {
+                    {(isNoticesPage ? filteredNotices : filteredNotices.slice(0, 4)).map((notice, index) => {
                       const catStyle =
                         CATEGORY_STYLES[notice.category] ||
                         CATEGORY_STYLES.General
                       const photos = Array.isArray(notice.photos)
                         ? notice.photos
+                        : []
+                      const documents = Array.isArray(notice.documents || notice.attachments)
+                        ? notice.documents || notice.attachments
                         : []
                       return (
                         <Reveal
@@ -1488,13 +1644,15 @@ function App() {
                               {photos.length > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() => setSelectedNotice(notice)}
+                                  onClick={() => navigate(`/notices/${encodeURIComponent(notice.id)}`)}
                                   className="group relative mt-auto aspect-[4/3] w-full overflow-hidden rounded-lg border border-slate-200 bg-slate-100 cursor-pointer"
                                 >
                                   <img
                                     src={photos[0].url}
                                     alt={photos[0].caption || notice.title}
-                                    className={`${getPhotoImageClass(photos[0])} transition-transform duration-500 ease-out group-hover:scale-[1.02]`}
+                                    loading="lazy"
+                                    decoding="async"
+                                    className="notice-card-thumbnail transition-transform duration-200 ease-out group-hover:scale-[1.02]"
                                   />
                                   {photos.length > 1 && (
                                     <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-[#160f3a]/85 px-2 py-0.5 text-[11px] font-semibold text-white shadow-xs">
@@ -1511,9 +1669,14 @@ function App() {
                               <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
                                 {photos.length > 0 ? (
                                   <>
-                                    <Camera className="h-3.5 w-3.5 text-[#6d28d9]" />
+                                    <Camera className="h-3.5 w-3.5 text-[#243b70]" />
                                     {photos.length} photo
                                     {photos.length === 1 ? '' : 's'}
+                                  </>
+                                ) : documents.length > 0 ? (
+                                  <>
+                                    <FileText className="h-3.5 w-3.5" />
+                                    {documents.length} attachment{documents.length === 1 ? '' : 's'}
                                   </>
                                 ) : (
                                   <>
@@ -1526,8 +1689,8 @@ function App() {
                                 type="button"
                                 variant="link"
                                 size="sm"
-                                onClick={() => setSelectedNotice(notice)}
-                                className="h-auto p-0 text-xs font-semibold text-[#6d28d9]"
+                                onClick={() => navigate(`/notices/${encodeURIComponent(notice.id)}`)}
+                                className="h-auto p-0 text-xs font-semibold text-[#243b70]"
                               >
                                 Read notice
                                 <ArrowRight className="h-3.5 w-3.5" />
@@ -1545,28 +1708,33 @@ function App() {
                 filteredNotices.length > 0 &&
                 layoutMode === 'list' && (
                   <Reveal>
-                    <div className="divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-                      {filteredNotices.map((notice) => {
+                    <div className={`archive-notice-list divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs ${isNoticesPage ? 'archive-list' : ''}`}>
+                      {(isNoticesPage ? filteredNotices : filteredNotices.slice(0, 4)).map((notice) => {
                         const catStyle =
                           CATEGORY_STYLES[notice.category] ||
                           CATEGORY_STYLES.General
                         const photos = Array.isArray(notice.photos)
                           ? notice.photos
                           : []
+                        const documents = Array.isArray(notice.documents || notice.attachments)
+                          ? notice.documents || notice.attachments
+                          : []
                         return (
                           <div
                             key={notice.id}
-                            className="flex flex-col gap-4 p-4 transition-colors hover:bg-slate-50 sm:flex-row sm:items-center sm:justify-between"
+                            className="archive-notice-row flex flex-col gap-4 p-4 transition-colors hover:bg-slate-50 sm:flex-row sm:items-center sm:justify-between"
                           >
                             <div className="flex min-w-0 flex-1 items-start gap-4">
                               {photos.length > 0 ? (
                                 <img
                                   src={photos[0].url}
                                   alt={notice.title}
-                                  className={`h-20 w-24 shrink-0 rounded-lg border border-slate-200 ${getPhotoImageClass(photos[0])}`}
+                                  loading="lazy"
+                                  decoding="async"
+                                  className="notice-row-thumbnail"
                                 />
                               ) : (
-                                <div className="flex h-20 w-24 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-[#f8fafc] text-[#6d28d9]">
+                                <div className="flex h-20 w-24 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-[#f7f8fa] text-[#243b70]">
                                   <FileText className="h-5 w-5" />
                                 </div>
                               )}
@@ -1581,10 +1749,16 @@ function App() {
                                     {formatDate(notice.createdAt)}
                                   </span>
                                   {photos.length > 0 && (
-                                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#6d28d9]">
+                                    <span className="inline-flex items-center gap-1 text-xs font-medium text-[#243b70]">
                                       <Camera className="h-3.5 w-3.5" />
                                       {photos.length} photo
                                       {photos.length === 1 ? '' : 's'}
+                                    </span>
+                                  )}
+                                  {documents.length > 0 && (
+                                    <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-600">
+                                      <FileText className="h-3.5 w-3.5" />
+                                      {documents.length} attachment{documents.length === 1 ? '' : 's'}
                                     </span>
                                   )}
                                 </div>
@@ -1601,7 +1775,7 @@ function App() {
                               type="button"
                               variant="outline"
                               size="sm"
-                              onClick={() => setSelectedNotice(notice)}
+                              onClick={() => navigate(`/notices/${encodeURIComponent(notice.id)}`)}
                               className="shrink-0 self-end sm:self-center"
                             >
                               Read notice
@@ -1613,80 +1787,87 @@ function App() {
                     </div>
                   </Reveal>
                 )}
-            </section>
+              {!isNoticesPage && <div className="flex justify-center pt-2"><Button asChild variant="outline"><a href="/notices" onClick={(event) => { event.preventDefault(); navigate('/notices') }}>View All Notices <ArrowRight className="h-4 w-4" /></a></Button></div>}
+            </section>}
 
-            {/* About & Gmail Desk Section */}
-            <section id="about" className="mt-14">
-              <Reveal>
-                <Card className="border-l-4 border-l-[#6d28d9]">
-                  <CardContent className="grid gap-6 p-6 sm:p-8 lg:grid-cols-[1.4fr_0.9fr] lg:items-center">
-                    <div className="space-y-3">
-                      <p className="text-xs font-bold uppercase tracking-wider text-[#6d28d9]">
-                        About the Portal
-                      </p>
-                      <h2 className="text-2xl font-bold text-[#160f3a]">
-                        Academia Digital Notice Board
-                      </h2>
-                      <p className="text-sm leading-relaxed text-slate-600">
-                        Built as a student project for Academia International
-                        College to make important academic circulars, exam
-                        routines, holiday announcements, and notice photos easy
-                        to find in one place.
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        Note: This is a student-developed demonstration portal
-                        and is not an official college-operated notice service.
-                      </p>
-                    </div>
+            {!isNoticesPage && !isAboutPage && <>
+              <section id="about" className="mt-14 border-y border-slate-200 py-9">
+                <p className="hero-kicker">ABOUT THE PORTAL</p>
+                <div className="mt-3 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+                  <div className="max-w-2xl">
+                    <h2 className="text-2xl">A single place for college updates</h2>
+                    <p className="mt-3 text-sm leading-relaxed text-slate-600">Find academic circulars, examination schedules, events, holidays, and attached notice photos in a searchable archive. This student-developed demonstration portal is not an official college-operated notice service.</p>
+                  </div>
+                  <button type="button" onClick={() => navigate('/about')} className="inline-flex shrink-0 items-center gap-2 font-semibold text-[#243b70]">More about the portal <ArrowRight className="h-4 w-4" /></button>
+                </div>
+              </section>
 
-                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-5 space-y-3">
-                      <div className="flex items-center gap-2 text-sm font-semibold text-[#160f3a]">
-                        <Mail className="h-4 w-4 text-[#6d28d9]" />
-                        Notice Desk Gmail Connection
-                      </div>
-                      <p className="text-xs leading-relaxed text-slate-500">
-                        Have an announcement or notice photo to share? Send it
-                        directly to the connected notice desk Gmail:
-                      </p>
-                      <div className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#160f3a]">
-                        {CONNECTED_GMAIL}
-                      </div>
-                      <Button
-                        type="button"
-                        variant="default"
-                        size="sm"
-                        className="w-full"
-                        asChild
-                      >
-                        <a
-                          href={buildGmailComposeUrl({
-                            subject:
-                              'Notice / Photo Submission — Academia Digital Notice Board',
-                            body: 'Notice Title:\nCategory:\nDetails:\n',
-                          })}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          <Mail className="h-4 w-4" />
-                          Send Notice or Photo via Gmail
-                        </a>
-                      </Button>
-                    </div>
-                  </CardContent>
-                </Card>
-              </Reveal>
-            </section>
+              <section className="submit-gmail-section mt-12 grid gap-6 border border-slate-200 bg-white p-6 sm:p-8 lg:grid-cols-[1fr_auto] lg:items-center">
+                <div className="max-w-2xl">
+                  <p className="hero-kicker">NOTICE DESK</p>
+                  <h2 className="mt-2 text-2xl">Submit a Notice or Photo</h2>
+                  <p className="mt-3 text-sm leading-relaxed text-slate-600">Have an academic announcement, examination notice or college photograph to share? Send it directly to the connected college notice desk.</p>
+                  <p className="mt-3 text-sm font-semibold text-[#160f3a]">{CONNECTED_GMAIL}</p>
+                  <p className="mt-1 text-xs text-slate-500">The email composer will open with a suggested subject and message. Attach your notice or photograph before sending; opening the composer does not send an email.</p>
+                </div>
+                <Button className="submit-gmail-button" asChild>
+                  <a href={buildGmailComposeUrl({ subject: 'Notice or Photo Submission — Academia Digital Notice Board', body: 'Hello Notice Desk,\n\nSubmission type:\nNotice title or photo description:\nDetails:\n\nI have attached the relevant notice or photograph.\n' })} target="_blank" rel="noreferrer">
+                    <Mail className="h-4 w-4" /> Send Notice or Photo via Gmail <ExternalLink className="h-4 w-4" />
+                  </a>
+                </Button>
+              </section>
+            </>}
           </main>
         </>
       )}
 
       {/* Admin & Photo Portal */}
+              {isDetailPage && !showAdmin && (
+        <main className="notice-detail-shell mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+          <button type="button" onClick={() => navigate('/notices')} className="back-to-archive mb-6 inline-flex items-center gap-2 text-sm font-semibold text-[#243b70] hover:text-[#160f3a]">
+            <ChevronLeft className="h-4 w-4" /> Back to notices
+          </button>
+          {isLoadingNotices ? <Card className="h-80 animate-pulse" /> : routeNotice ? <article className="notice-document overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className={`h-2 ${(CATEGORY_STYLES[routeNotice.category] || CATEGORY_STYLES.General).bar}`} />
+            <div className="p-5 sm:p-9">
+              <div className="flex flex-wrap items-center gap-3">
+                <Badge className={(CATEGORY_STYLES[routeNotice.category] || CATEGORY_STYLES.General).badge}>{routeNotice.category || 'General'}</Badge>
+                <span className="inline-flex items-center gap-1.5 text-sm text-slate-500"><Calendar className="h-4 w-4" /> Published {formatDate(routeNotice.createdAt)}</span>
+                {(routeNotice.pinned || routeNotice.important) && <Badge className="border-[#d6ad55] bg-amber-50 text-amber-900">Important notice</Badge>}
+              </div>
+              <h1 className="mt-5 text-3xl font-extrabold leading-tight text-[#160f3a] sm:text-4xl">{routeNotice.title}</h1>
+              {routeNotice.shortDescription && <p className="mt-4 border-l-2 border-[#d6ad55] pl-4 text-base leading-relaxed text-slate-600">{routeNotice.shortDescription}</p>}
+              <Separator className="my-7" />
+              <div className="whitespace-pre-line text-base leading-8 text-slate-700">{routeNotice.description}</div>
+              {Array.isArray(routeNotice.photos) && routeNotice.photos.length > 0 && <section className="mt-10 space-y-4">
+                <div><h2 className="text-xl font-bold text-[#160f3a]">Attached photos</h2><p className="mt-1 text-sm text-slate-500">Select an image to view it at full size.</p></div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {routeNotice.photos.map((photo, index) => <button key={photo.id || photo.url} type="button" onClick={() => setLightboxState({ photos: routeNotice.photos, index, title: routeNotice.title })} className="group overflow-hidden rounded-xl border border-slate-200 bg-slate-50 text-left">
+                    <div className="detail-attachment-frame"><img src={photo.url} alt={photo.caption || routeNotice.title} loading="lazy" decoding="async" className="detail-attachment-image" /></div>
+                    {photo.caption && <p className="border-t border-slate-200 px-4 py-3 text-sm text-slate-600">{photo.caption}</p>}
+                  </button>)}
+                </div>
+              </section>}
+              {Array.isArray(routeNotice.documents || routeNotice.attachments) && (routeNotice.documents || routeNotice.attachments).length > 0 && <section className="mt-9 space-y-3"><h2 className="text-xl font-bold text-[#160f3a]">Documents</h2>{(routeNotice.documents || routeNotice.attachments).map((file, index) => <a key={file.id || file.url || index} href={file.url || file} target="_blank" rel="noreferrer" className="flex items-center gap-3 rounded-lg border border-slate-200 p-4 text-sm font-medium text-[#243b70] hover:bg-slate-50"><FileText className="h-5 w-5" />{file.name || file.title || 'Open attachment'}<ExternalLink className="ml-auto h-4 w-4" /></a>)}</section>}
+              <div className="mt-8 flex flex-wrap gap-3 border-t border-slate-100 pt-5">
+                <Button type="button" variant="outline" onClick={() => handleCopyNotice(routeNotice)}>{copiedId === routeNotice.id ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}{copiedId === routeNotice.id ? 'Copied' : 'Copy notice'}</Button>
+                {isAdmin && <Button type="button" variant="outline" onClick={() => { startEditNotice(routeNotice); setView('admin'); window.scrollTo(0, 0) }}><Pencil className="h-4 w-4" /> Edit notice</Button>}
+              </div>
+            </div>
+          </article> : <Card className="p-8 text-center"><CardTitle>Notice not found</CardTitle><CardDescription className="mt-2">This notice may have been removed or you may not have access.</CardDescription><Button className="mt-5" onClick={() => navigate('/notices')}>Return to notices</Button></Card>}
+          {routeNotice && <section className="related-notices">
+            <h2>More from the notice archive</h2>
+            {activeNotices.filter((notice) => notice.id !== routeNotice.id && notice.category === routeNotice.category).slice(0, 3).map((notice) => <a key={notice.id} href={`/notices/${encodeURIComponent(notice.id)}`} onClick={(event) => { event.preventDefault(); navigate(`/notices/${encodeURIComponent(notice.id)}`) }}><span>{notice.title}</span><span className="float-right text-xs font-sans text-slate-500">{formatDate(notice.createdAt)}</span></a>)}
+            {activeNotices.filter((notice) => notice.id !== routeNotice.id && notice.category === routeNotice.category).length === 0 && <p className="text-sm text-slate-500">Browse the complete archive for more college updates.</p>}
+          </section>}
+        </main>
+      )}
       {showAdmin && (
-        <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-8 space-y-6">
+        <main className="admin-workspace mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-8 space-y-6">
           <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-2xs sm:flex-row sm:items-center">
             <div>
               <div className="flex items-center gap-2">
-                <ShieldCheck className="h-5 w-5 text-[#6d28d9]" />
+                <ShieldCheck className="h-5 w-5 text-[#243b70]" />
                 <h1 className="text-2xl font-bold text-[#160f3a]">
                   Admin & Photo Portal
                 </h1>
@@ -1699,7 +1880,7 @@ function App() {
 
             <div className="flex flex-col items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-4 py-2.5 sm:items-end">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#160f3a]">
-                <Mail className="h-3.5 w-3.5 text-[#6d28d9]" />
+                <Mail className="h-3.5 w-3.5 text-[#243b70]" />
                 Connected Gmail: {CONNECTED_GMAIL}
               </div>
               <label className="flex items-center gap-2 text-xs text-slate-500 cursor-pointer">
@@ -1707,7 +1888,7 @@ function App() {
                   type="checkbox"
                   checked={autoSyncGmail}
                   onChange={(e) => setAutoSyncGmail(e.target.checked)}
-                  className="h-3.5 w-3.5 accent-[#6d28d9]"
+                  className="h-3.5 w-3.5 accent-[#243b70]"
                 />
                 Auto-notify Gmail when notices or photos are saved
               </label>
@@ -1755,7 +1936,7 @@ function App() {
                   <div className="flex items-center justify-between gap-3">
                     <div>
                       <CardTitle className="flex items-center gap-2 text-lg">
-                        <PlusCircle className="h-5 w-5 text-[#6d28d9]" />
+                        <PlusCircle className="h-5 w-5 text-[#243b70]" />
                         {editingNoticeId
                           ? 'Edit Notice & Photos'
                           : 'Publish a New Notice'}
@@ -1800,7 +1981,7 @@ function App() {
                           onChange={(e) =>
                             updateForm('category', e.target.value)
                           }
-                          className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-[#160f3a] shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#6d28d9]/30 focus-visible:border-[#6d28d9]"
+                          className="flex h-10 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-[#160f3a] shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#243b70]/30 focus-visible:border-[#243b70]"
                         >
                           {CATEGORIES.map((item) => (
                             <option key={item} value={item}>
@@ -1840,6 +2021,11 @@ function App() {
                         }
                       />
                     </div>
+
+                    <label htmlFor="n-pinned" className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3.5">
+                      <input id="n-pinned" type="checkbox" checked={Boolean(form.pinned)} onChange={(e) => updateForm('pinned', e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#243b70]" />
+                      <span><span className="block text-sm font-semibold text-[#160f3a]">Mark as an important notice</span><span className="mt-0.5 block text-xs text-slate-600">Highlight this notice in the Important Notices section.</span></span>
+                    </label>
 
                     <Separator />
 
@@ -1907,7 +2093,7 @@ function App() {
                                   {formatDate(notice.createdAt)}
                                 </span>
                                 {photoCount > 0 && (
-                                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#6d28d9]">
+                                  <span className="inline-flex items-center gap-1 text-xs font-medium text-[#243b70]">
                                     <Camera className="h-3.5 w-3.5" />
                                     {photoCount} photo
                                     {photoCount === 1 ? '' : 's'}
@@ -1953,7 +2139,7 @@ function App() {
                 notices={notices}
                 userEmail={user.email}
                 autoSyncGmail={autoSyncGmail}
-                onSelectNoticeForView={(notice) => setSelectedNotice(notice)}
+                onSelectNoticeForView={(notice) => navigate(`/notices/${encodeURIComponent(notice.id)}`)}
                 onGoToCreateNotice={() => setAdminTab('notices')}
               />
             </TabsContent>
@@ -2070,130 +2256,29 @@ function App() {
 
       {footer}
 
-      {/* Notice Detail Dialog */}
-      <Dialog
-        open={!!selectedNotice}
-        onOpenChange={(open) => {
-          if (!open) setSelectedNotice(null)
-        }}
-      >
-        <DialogContent>
-          {selectedNotice && (
-            <>
-              <DialogHeader>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge
-                    className={
-                      (
-                        CATEGORY_STYLES[selectedNotice.category] ||
-                        CATEGORY_STYLES.General
-                      ).badge
-                    }
-                  >
-                    {selectedNotice.category}
-                  </Badge>
-                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500">
-                    <Calendar className="h-3.5 w-3.5" />
-                    {formatDate(selectedNotice.createdAt)}
-                  </span>
-                </div>
-                <DialogTitle className="pt-2 text-2xl">
-                  {selectedNotice.title}
-                </DialogTitle>
-                <DialogDescription>
-                  Published via Academia Notice Portal ({CONNECTED_GMAIL})
-                </DialogDescription>
-              </DialogHeader>
-
-              <Separator />
-
-              <div className="whitespace-pre-line text-sm leading-relaxed text-slate-700">
-                {selectedNotice.description}
-              </div>
-
-              {Array.isArray(selectedNotice.photos) &&
-                selectedNotice.photos.length > 0 && (
-                  <div className="space-y-3 pt-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#6d28d9]">
-                        <Camera className="h-4 w-4" />
-                        Attached Photos ({selectedNotice.photos.length})
-                      </div>
-                      <span className="text-xs text-slate-500">
-                        Click a photo to zoom
-                      </span>
-                    </div>
-                    <div
-                      className={`grid gap-3 ${
-                        selectedNotice.photos.length === 1
-                          ? 'grid-cols-1'
-                          : 'grid-cols-1 sm:grid-cols-2'
-                      }`}
-                    >
-                      {selectedNotice.photos.map((photo, idx) => (
-                        <button
-                          key={photo.id}
-                          type="button"
-                          onClick={() =>
-                            setLightboxState({
-                              photos: selectedNotice.photos,
-                              index: idx,
-                              title: selectedNotice.title,
-                            })
-                          }
-                          className="group relative overflow-hidden rounded-lg border border-slate-200 bg-slate-50 text-left transition-colors hover:border-slate-300 cursor-pointer"
-                        >
-                          <div className="relative flex w-full items-center justify-center overflow-hidden bg-slate-100">
-                            <img
-                              src={photo.url}
-                              alt={photo.caption || selectedNotice.title}
-                              className="max-h-[420px] w-full object-contain transition-transform duration-300 group-hover:scale-[1.01]"
-                            />
-                            <span className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-[#160f3a]/75 px-2 py-1 text-[11px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
-                              <Maximize2 className="h-3 w-3" />
-                              Zoom
-                            </span>
-                          </div>
-                          {photo.caption && (
-                            <p className="border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
-                              {photo.caption}
-                            </p>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleCopyNotice(selectedNotice)}
-                >
-                  {copiedId === selectedNotice.id ? (
-                    <>
-                      <Check className="h-4 w-4 text-[#10b981]" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-4 w-4" />
-                      Copy Notice
-                    </>
-                  )}
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setSelectedNotice(null)}
-                >
-                  Close
-                </Button>
-              </div>
-            </>
+      <Dialog open={securityOpen} onOpenChange={setSecurityOpen}>
+        <DialogContent className="security-dialog">
+          <div id="mfa-recaptcha" aria-hidden="true" className="h-0 overflow-hidden" />
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2"><ShieldCheck className="h-5 w-5 text-[#243b70]" /> Account security</DialogTitle>
+            <DialogDescription>Protect your sign-in with an SMS verification code in addition to your password or Google account.</DialogDescription>
+          </DialogHeader>
+          {securityError && <Alert variant="destructive">{securityError}</Alert>}
+          {securityMessage && <Alert variant="success">{securityMessage}</Alert>}
+          {multiFactor(user).enrolledFactors.length > 0 ? (
+            <div className="space-y-4">
+              <div className="rounded-md border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"><strong>Two-step verification is enabled.</strong><p className="mt-1">Your account will ask for a verification code when you sign in.</p></div>
+              {multiFactor(user).enrolledFactors.map((factor) => <div key={factor.uid} className="flex items-center justify-between gap-4 border-b border-slate-200 pb-3 text-sm"><span>{factor.displayName || factor.factorId} {factor.phoneNumber || ''}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => removeMfaFactor(factor.uid)}>Remove</Button></div>)}
+            </div>
+          ) : !user.emailVerified ? (
+            <div className="space-y-3 text-sm"><p>Verify your email address first. Firebase requires a verified email before a second factor can be added.</p><p className="text-slate-500">Signed in as {user.email}</p><Button disabled={busy} onClick={sendVerificationEmail}>{busy ? 'Sending…' : 'Send verification email'}</Button></div>
+          ) : (
+            <div className="space-y-4">
+              <p className="text-sm text-slate-600">Add a phone number that can receive SMS. Use the full international format, for example +977 98XXXXXXXX. Your carrier may charge for text messages.</p>
+              {!securityVerificationId ? <div className="space-y-3"><div className="space-y-1.5"><Label htmlFor="security-phone">Phone number</Label><Input id="security-phone" type="tel" autoComplete="tel" placeholder="+977 98XXXXXXXX" value={securityPhone} onChange={(event) => setSecurityPhone(event.target.value)} /></div><Button disabled={busy || securityPhone.trim().length < 8} onClick={sendMfaEnrollmentCode}>{busy ? 'Sending code…' : 'Send verification code'}</Button></div> : <form onSubmit={completeMfaEnrollment} className="space-y-3"><div className="space-y-1.5"><Label htmlFor="security-code">SMS verification code</Label><Input id="security-code" inputMode="numeric" autoComplete="one-time-code" value={securityCode} onChange={(event) => setSecurityCode(event.target.value)} required /></div><Button type="submit" disabled={busy || securityCode.trim().length < 6}>{busy ? 'Enabling…' : 'Verify and enable two-step verification'}</Button><Button type="button" variant="outline" className="w-full" disabled={busy} onClick={sendMfaEnrollmentCode}>{busy ? 'Sending…' : 'Resend verification code'}</Button></form>}
+            </div>
           )}
+          <p className="border-t border-slate-200 pt-3 text-xs leading-relaxed text-slate-500">SMS two-step verification must also be enabled for this Firebase project in Firebase Authentication (Identity Platform). Until then, enrollment may be unavailable. If you lose access to your enrolled phone, contact the portal administrator; a self-service recovery-code flow is not available in this portal.</p>
         </DialogContent>
       </Dialog>
 
@@ -2243,7 +2328,7 @@ function App() {
                               index: (prev.index - 1 + total) % total,
                             }))
                           }
-                          className="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-2 text-slate-900 shadow-md transition-transform hover:scale-105 cursor-pointer"
+                          className="lightbox-control absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-2 text-slate-900 shadow-md transition-transform hover:scale-105 cursor-pointer"
                         >
                           <ChevronLeft className="h-5 w-5" />
                         </button>
@@ -2256,7 +2341,7 @@ function App() {
                               index: (prev.index + 1) % total,
                             }))
                           }
-                          className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-2 text-slate-900 shadow-md transition-transform hover:scale-105 cursor-pointer"
+                          className="lightbox-control absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-white/90 p-2 text-slate-900 shadow-md transition-transform hover:scale-105 cursor-pointer"
                         >
                           <ChevronRight className="h-5 w-5" />
                         </button>
@@ -2275,7 +2360,7 @@ function App() {
           type="button"
           aria-label="Back to top"
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-          className="fixed bottom-6 right-6 z-40 inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-[#160f3a] shadow-lg transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#6d28d9] hover:text-white cursor-pointer"
+          className="fixed bottom-6 right-6 z-40 inline-flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-[#160f3a] shadow-lg transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#243b70] hover:text-white cursor-pointer"
         >
           <ArrowUp className="h-4 w-4" />
         </button>
